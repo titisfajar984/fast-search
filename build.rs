@@ -5,11 +5,8 @@ fn main() {
         if icon_path.exists() {
             let mut res = winresource::WindowsResource::new();
             res.set_icon("assets/icon.ico");
-            res.set("ProductName", "fast-search");
-            res.set(
-                "FileDescription",
-                "Blazing-fast offline Windows file search",
-            );
+            res.set("ProductName", "Fast Search");
+            res.set("FileDescription", "Fast Search");
             let _ = res.compile();
         }
     }
