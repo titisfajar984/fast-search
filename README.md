@@ -5,8 +5,8 @@
 <h1 align="center">fast-search</h1>
 
 <p align="center">
-  <strong>Blazing-fast, ultra-lightweight offline Windows file search built with Rust.</strong><br/>
-  No more Windows Explorer <em>"Not Responding"</em> — instant sub-second search across internal &amp; external drives, Offline Index for unplugged HDDs/SSDs, and an async Side Preview Pane in <strong>~33 MB RAM</strong>.
+  <strong>All-rounder offline Windows file search built with Rust.</strong><br/>
+  No more Windows Explorer <em>"Not Responding"</em> — find and preview <strong>any file on your laptop</strong> (documents, photos, videos, audio, archives, code, folders) across internal &amp; external drives in <strong>&lt; 1 ms</strong> and <strong>~33 MB RAM</strong>.
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@
 | Feature | Windows Explorer | `fast-search` |
 |---|---|---|
 | **Search Speed** | Slow, frequently *Not Responding* on large drives | **< 1 ms** parallel search in RAM |
-| **Side Preview Pane** | Often freezes UI on large PDFs/images/logs | **100% Async** (cancel token + native `Windows.Data.Pdf` Page 1 + Shell Thumbnails + 64 KB text cap) |
+| **Side Preview Pane** | Often freezes UI on large files | **100% Async All-Rounder** (images, documents, PDFs, video/Office thumbnails, code/logs, folder contents &amp; metadata) |
 | **Unplugged External HDD/SSD** | Cannot search once unplugged | **Offline Index** — search unplugged drives anytime with `OFFLINE` badge |
 | **Memory Footprint** | 200–600+ MB | **~33 MB idle / ~66 MB active** (20-byte packed Arena) |
 | **Admin Rights** | N/A | **Not required** (optional Admin unlocks NTFS MFT turbo) |
@@ -52,12 +52,11 @@
 - **20-Byte Packed Arena Engine** — All filenames & folder paths live in contiguous byte arenas (only 4 allocations per drive) with automatic OS working-set trimming.
 - **Zero-Admin Instant Start** — Native Windows `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`) streams results live in `< 1 second` and saves a schema-versioned local cache for instant startups.
 - **Auto-Detect External Drives + Offline Index** — Plug in any USB/HDD/SSD to index automatically; unplug it and keep searching its contents with an **`OFFLINE`** indicator.
-- **Anti-Freeze Side Preview Pane** — Dedicated low-priority worker thread with bounded LRU cache:
-  - **PDF Page 1** via built-in Windows 10/11 `Windows.Data.Pdf` (no Adobe Reader needed)
+- **Anti-Freeze Side Preview Pane (All File Types)** — Dedicated low-priority worker thread with bounded LRU cache:
   - **Images** (`png, jpg, webp, gif, bmp, ico`) with auto-resize
-  - **Code / Text / Logs** (safe 64 KB cap for instant opening)
-  - **Video & Office Thumbnails** via Windows Shell (`IShellItemImageFactory`)
-  - **Folder Contents** & complete file metadata
+  - **Documents, Videos &amp; Office** (Word, Excel, PowerPoint, PDF, MP4/MKV) via native Windows rendering &amp; Shell Thumbnails
+  - **Code, Text &amp; Logs** (safe 64 KB cap for instant opening)
+  - **Audio, Archives &amp; Folders** (instant folder contents &amp; complete file metadata)
 - **Keyboard-First Productivity** — Global Hotkey (`Alt + Space`), System Tray standby, Single-Instance guard, Pin/Favorites, Recent Searches, and Exclude/Ignore Folders.
 
 ---

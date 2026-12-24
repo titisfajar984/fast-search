@@ -2,7 +2,7 @@
 name = "fast-search"
 version = "0.5.1"
 edition = "2021"
-description = "Blazing-fast, ultra-lightweight offline Windows file search with NTFS MFT indexing, external drive offline index, async preview pane, fuzzy & content search"
+description = "All-rounder offline Windows file search in Rust (~33 MB RAM) — instant search & async preview for all files across internal and external drives"
 license = "MIT"
 
 [dependencies]

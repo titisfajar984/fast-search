@@ -1,6 +1,6 @@
 {
     "version": "0.5.1",
-    "description": "Blazing-fast offline Windows file search in Rust (~33 MB RAM) with async PDF/Image Preview Pane & Offline External Drive Index.",
+    "description": "All-rounder offline Windows file search in Rust (~33 MB RAM) — instant search & async preview for all files across internal and external drives.",
     "homepage": "https://github.com/titisfajar984/fast-search",
     "license": "MIT",
     "architecture": {
