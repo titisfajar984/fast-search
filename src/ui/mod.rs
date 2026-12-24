@@ -231,11 +231,18 @@ impl FastSearchApp {
     }
 
     fn handle_system_events(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.force_exit
-            && self.config.minimize_to_tray {
-                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-                self.hide_to_tray(ctx);
-            }
+        // Sync window_visible with OS focus so restoring via taskbar or 2nd instance never black-screens.
+        if ctx.input(|i| i.viewport().focused == Some(true)) {
+            self.window_visible = true;
+        }
+
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.force_exit
+            && self.config.minimize_to_tray
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.hide_to_tray(ctx);
+        }
 
         for action in self.sys.poll_actions() {
             match action {
@@ -312,12 +319,13 @@ impl FastSearchApp {
 }
 
 impl eframe::App for FastSearchApp {
+    /// Always clear OpenGL framebuffer to the light canvas (#F4F5F7) — prevents black screen/flash.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        Palette::CANVAS.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_system_events(ctx);
-
-        if !self.window_visible {
-            return;
-        }
 
         self.handle_shortcuts(ctx);
         self.preview.poll(ctx);

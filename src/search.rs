@@ -388,4 +388,97 @@ mod tests {
         assert!(contains_ascii_icase("C:\\Users\\Downloads\\Tugas_Akhir.PDF", "tugas"));
         assert!(!contains_ascii_icase("C:\\Users\\Downloads\\Foto.png", "tugas"));
     }
+
+    #[test]
+    fn search_respects_offline_toggle_and_filters() {
+        use crate::indexer::{IndexStore, VolumeState};
+        use crate::model::{DriveInfo, DriveKind, IndexMethod, VolumeData};
+        use std::sync::Arc;
+
+        let mut store = IndexStore::default();
+        let mut online_data = VolumeData::default();
+        let d0 = online_data.push_dir("C:\\Docs");
+        online_data.push_entry("Laporan_2026.pdf", d0, 5_000_000, 1700000000, false);
+        online_data.push_entry("catatan.txt", d0, 128, 1700000000, false);
+
+        let mut offline_data = VolumeData::default();
+        let d1 = offline_data.push_dir("E:\\Backup");
+        offline_data.push_entry("Laporan_Arsip.pdf", d1, 20_000_000, 1700000000, false);
+
+        store.volumes.insert(
+            (1, 'C'),
+            VolumeState {
+                drive: DriveInfo {
+                    letter: 'C',
+                    label: "OS".into(),
+                    fs_type: "NTFS".into(),
+                    serial: 1,
+                    kind: DriveKind::Fixed,
+                    total_bytes: 100,
+                    free_bytes: 50,
+                    is_online: true,
+                    is_scanning: false,
+                    file_count: 2,
+                    method: IndexMethod::ParallelWalker,
+                    last_indexed_secs: 0,
+                },
+                data: Arc::new(online_data),
+            },
+        );
+        store.volumes.insert(
+            (2, 'E'),
+            VolumeState {
+                drive: DriveInfo {
+                    letter: 'E',
+                    label: "ExtHDD".into(),
+                    fs_type: "exFAT".into(),
+                    serial: 2,
+                    kind: DriveKind::Removable,
+                    total_bytes: 100,
+                    free_bytes: 50,
+                    is_online: false,
+                    is_scanning: false,
+                    file_count: 1,
+                    method: IndexMethod::CachedOffline,
+                    last_indexed_secs: 0,
+                },
+                data: Arc::new(offline_data),
+            },
+        );
+
+        let empty_pins = HashSet::new();
+        let res_all = execute_search(
+            &store,
+            &SearchOptions {
+                raw_query: "laporan ext:pdf",
+                chip_category: FileCategory::All,
+                selected_drive: None,
+                include_offline: true,
+                fuzzy_enabled: true,
+                pinned_only: false,
+                pinned_set: &empty_pins,
+                sort_field: SortField::Size,
+                sort_asc: false,
+            },
+        );
+        assert_eq!(res_all.total_matched, 2);
+        assert_eq!(res_all.items[0].name, "Laporan_Arsip.pdf"); // Largest first
+
+        let res_online_only = execute_search(
+            &store,
+            &SearchOptions {
+                raw_query: "laporan ext:pdf",
+                chip_category: FileCategory::All,
+                selected_drive: None,
+                include_offline: false,
+                fuzzy_enabled: true,
+                pinned_only: false,
+                pinned_set: &empty_pins,
+                sort_field: SortField::Name,
+                sort_asc: true,
+            },
+        );
+        assert_eq!(res_online_only.total_matched, 1);
+        assert_eq!(res_online_only.items[0].name, "Laporan_2026.pdf");
+    }
 }

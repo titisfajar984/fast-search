@@ -185,4 +185,18 @@ mod tests {
         assert_eq!(q.type_filter, Some(FileCategory::Document));
         assert_eq!(q.content_query.as_deref(), Some("error 500"));
     }
+
+    #[test]
+    fn handles_malformed_and_edge_case_queries_safely() {
+        let empty = ParsedQuery::parse("   ");
+        assert!(empty.text_tokens.is_empty());
+        assert!(empty.extensions.is_empty());
+        assert!(empty.drive_filter.is_none());
+
+        let bad = ParsedQuery::parse("size:>notanumber size:>-5mb dm:invalid drive:123 content:\"unclosed");
+        assert!(bad.size_filter.is_none());
+        assert!(bad.modified_after.is_none());
+        assert!(bad.drive_filter.is_none());
+        assert_eq!(bad.content_query.as_deref(), Some("unclosed"));
+    }
 }

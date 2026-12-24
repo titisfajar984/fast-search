@@ -1,6 +1,6 @@
 [package]
 name = "fast-search"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "Blazing-fast, ultra-lightweight offline Windows file search with NTFS MFT indexing, external drive offline index, async preview pane, fuzzy & content search"
 license = "MIT"

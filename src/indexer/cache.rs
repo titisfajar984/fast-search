@@ -171,4 +171,16 @@ mod tests {
             "Z:\\Backup\\doc.pdf"
         );
     }
+
+    #[test]
+    fn corrupt_or_legacy_cache_header_is_rejected_without_oom() {
+        // Simulates legacy/corrupt bytes that previously triggered a 1.3-exabyte OOM abort
+        let garbage: [u8; 16] = [
+            0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x12,
+            0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x00, 0x00, 0x00,
+        ];
+        assert_ne!(&garbage[0..4], &CACHE_MAGIC);
+        let res = bincode_opts().deserialize::<VolumeSnapshot>(&garbage);
+        assert!(res.is_err());
+    }
 }
