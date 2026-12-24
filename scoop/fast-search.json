@@ -1,0 +1,26 @@
+{
+    "version": "0.5.1",
+    "description": "Blazing-fast offline Windows file search in Rust (~33 MB RAM) with async PDF/Image Preview Pane & Offline External Drive Index.",
+    "homepage": "https://github.com/titisfajar984/fast-search",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/titisfajar984/fast-search/releases/download/v0.5.1/fast-search.exe"
+        }
+    },
+    "bin": "fast-search.exe",
+    "shortcuts": [
+        [
+            "fast-search.exe",
+            "Fast Search"
+        ]
+    ],
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/titisfajar984/fast-search/releases/download/v$version/fast-search.exe"
+            }
+        }
+    }
+}

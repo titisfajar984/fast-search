@@ -1,38 +1,64 @@
 <p align="center">
-  <img src="assets/logo.png" alt="fast-search logo" width="120" />
+  <img src="assets/social-preview.png" alt="fast-search — Instant Offline Windows File Search in Rust" width="100%" />
 </p>
 
 <h1 align="center">fast-search</h1>
 
 <p align="center">
   <strong>Blazing-fast, ultra-lightweight offline Windows file search built with Rust.</strong><br/>
-  No more Windows Explorer <em>"Not Responding"</em> — instant sub-second search across internal &amp; external drives, Offline Index for unplugged HDDs/SSDs, and an async Side Preview Pane in ~35–66 MB RAM.
+  No more Windows Explorer <em>"Not Responding"</em> — instant sub-second search across internal &amp; external drives, Offline Index for unplugged HDDs/SSDs, and an async Side Preview Pane in <strong>~33 MB RAM</strong>.
 </p>
 
 <p align="center">
+  <a href="https://github.com/titisfajar984/fast-search/actions/workflows/ci.yml"><img src="https://github.com/titisfajar984/fast-search/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><img src="https://img.shields.io/github/v/release/titisfajar984/fast-search?color=7AC733" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows" alt="Windows" />
-  <img src="https://img.shields.io/badge/RAM-~35--66%20MB-7AC733" alt="RAM" />
+  <img src="https://img.shields.io/badge/RAM-~33%20MB%20Idle-7AC733" alt="RAM" />
   <img src="https://img.shields.io/badge/Offline-100%25%20Local-111827" alt="Offline" />
   <img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" />
 </p>
 
 ---
 
-## Why `fast-search`?
+## Real-World Footprint (Task Manager)
 
-Windows Explorer often freezes (*Not Responding*) when searching large drives, especially with the Preview Pane enabled. **`fast-search`** solves this with a pure-Rust, memory-packed arena engine designed to stay butter-smooth from low-spec laptops to high-end workstations:
+<p align="center">
+  <img src="assets/task-manager-33mb.png" alt="Fast Search Task Manager — 0% CPU and 33.3 MB RAM" width="680" />
+</p>
 
-- **Ultra-Low Memory (~35–66 MB RAM)** — Uses a 20-byte packed `ArenaEntry` and contiguous string arenas (only 4 allocations per drive instead of millions of heap allocations) plus automatic OS working-set trimming.
-- **Works Out of the Box (No Admin Required)** — Native Windows `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`) streams results live within `< 1 second`, and persists a versioned local cache so subsequent startups are instant. *(Optional: Run as Administrator to unlock NTFS MFT turbo scanning.)*
-- **Auto-Detect External Drives + Offline Index** — Plug in any USB/HDD/SSD and it is indexed automatically in the background. Unplug it, and its files remain searchable with an **`OFFLINE`** badge so you always know which drive holds a file.
-- **Anti-Freeze Side Preview Pane** — Runs on a dedicated low-priority worker thread with instant cancellation and a bounded LRU cache:
-  - **PDF Page 1** via native Windows 10/11 `Windows.Data.Pdf` (no Adobe Reader needed)
-  - **Images** (`png, jpg, webp, gif, bmp, ico`) with aspect-preserving auto-resize
-  - **Code / Text / Logs** (safe 64 KB cap so multi-GB logs open instantaneously)
+<p align="center">
+  <em>0% CPU &amp; 33.3 MB RAM on Windows 11 with full local index ready — runs smoothly from low-spec laptops to high-end workstations.</em>
+</p>
+
+---
+
+## Windows Explorer vs `fast-search`
+
+| Feature | Windows Explorer | `fast-search` |
+|---|---|---|
+| **Search Speed** | Slow, frequently *Not Responding* on large drives | **< 1 ms** parallel search in RAM |
+| **Side Preview Pane** | Often freezes UI on large PDFs/images/logs | **100% Async** (cancel token + native `Windows.Data.Pdf` Page 1 + Shell Thumbnails + 64 KB text cap) |
+| **Unplugged External HDD/SSD** | Cannot search once unplugged | **Offline Index** — search unplugged drives anytime with `OFFLINE` badge |
+| **Memory Footprint** | 200–600+ MB | **~33 MB idle / ~66 MB active** (20-byte packed Arena) |
+| **Admin Rights** | N/A | **Not required** (optional Admin unlocks NTFS MFT turbo) |
+| **Fuzzy & Content Search** | Basic substring only | **Fuzzy search** (`lapkeu` → `Laporan_Keuangan`) + `content:"text"` |
+| **Privacy & Telemetry** | Tied to OS cloud/Bing indexing | **100% Offline**, zero network requests, zero telemetry |
+
+---
+
+## Key Features
+
+- **20-Byte Packed Arena Engine** — All filenames & folder paths live in contiguous byte arenas (only 4 allocations per drive) with automatic OS working-set trimming.
+- **Zero-Admin Instant Start** — Native Windows `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`) streams results live in `< 1 second` and saves a schema-versioned local cache for instant startups.
+- **Auto-Detect External Drives + Offline Index** — Plug in any USB/HDD/SSD to index automatically; unplug it and keep searching its contents with an **`OFFLINE`** indicator.
+- **Anti-Freeze Side Preview Pane** — Dedicated low-priority worker thread with bounded LRU cache:
+  - **PDF Page 1** via built-in Windows 10/11 `Windows.Data.Pdf` (no Adobe Reader needed)
+  - **Images** (`png, jpg, webp, gif, bmp, ico`) with auto-resize
+  - **Code / Text / Logs** (safe 64 KB cap for instant opening)
   - **Video & Office Thumbnails** via Windows Shell (`IShellItemImageFactory`)
-  - **Folder Contents** & full file metadata
-- **All-Rounder Productivity** — Fuzzy search (`lapkeu` → `Laporan_Keuangan_2026.xlsx`), on-demand content search (`content:"error 500"`), Pin/Favorites, Recent Searches, Exclude/Ignore Folders, Global Hotkey (`Alt + Space`), System Tray standby, and Single-Instance guard.
+  - **Folder Contents** & complete file metadata
+- **Keyboard-First Productivity** — Global Hotkey (`Alt + Space`), System Tray standby, Single-Instance guard, Pin/Favorites, Recent Searches, and Exclude/Ignore Folders.
 
 ---
 
@@ -79,11 +105,20 @@ flowchart LR
 
 ## Quick Start
 
-### Option 1: Download Standalone Executable
-1. Download `fast-search.exe` (~7 MB, zero dependencies) from the **[Releases](../../releases)** page.
-2. Double-click `fast-search.exe` — no installation, no internet, and no Administrator rights required.
+### Option 1: Download Standalone Executable (Recommended)
+1. Download `fast-search.exe` (~7 MB, zero dependencies) from **[Releases](https://github.com/titisfajar984/fast-search/releases/latest)**.
+2. *(Optional)* Verify integrity against the GitHub Actions-generated `SHA256SUMS.txt`:
+   ```powershell
+   Get-FileHash .\fast-search.exe -Algorithm SHA256
+   ```
+3. Double-click `fast-search.exe` — no installation, no internet, and no Administrator rights required.
 
-### Option 2: Build from Source
+### Option 2: Install via Scoop
+```powershell
+scoop install https://raw.githubusercontent.com/titisfajar984/fast-search/main/scoop/fast-search.json
+```
+
+### Option 3: Build from Source
 Requirements: Windows 10/11, [Rust](https://rustup.rs/) (stable MSVC), and Visual Studio Build Tools.
 
 ```powershell
@@ -93,15 +128,15 @@ cargo test
 cargo build --release
 ```
 
-The standalone binary will be created at `target\release\fast-search.exe`.
+The standalone binary is created at `target\release\fast-search.exe`.
 
 ---
 
-## Privacy & Safety
+## Privacy & Security
 
 - **100% Offline** — Zero network requests, zero telemetry, zero background cloud sync.
-- **Local Data Only** — Index caches and settings are stored strictly under `%LOCALAPPDATA%\fast-search`.
-- **Safe Against Corrupt/Old Caches** — Every cache file carries an 8-byte magic + schema version header and hard deserialization size limits.
+- **Transparent Releases** — Automated builds via [GitHub Actions](.github/workflows/release.yml) with `cargo clippy -- -D warnings`, full unit tests, and `SHA256SUMS.txt`.
+- **Safe Local Cache** — Stored strictly under `%LOCALAPPDATA%\fast-search` with an 8-byte magic + schema version header and hard deserialization size caps.
 
 ---
 
