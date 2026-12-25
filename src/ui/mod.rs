@@ -218,12 +218,45 @@ impl FastSearchApp {
         self.window_visible = false;
         self.preview.release_memory();
         trim_process_memory();
-        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        #[cfg(windows)]
+        {
+            use windows::core::PCWSTR;
+            use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE};
+            let title: Vec<u16> = "fast-search"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            if let Ok(hwnd) = unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) } {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                return;
+            }
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
 
     fn show_from_tray(&mut self, ctx: &egui::Context) {
         self.window_visible = true;
         self.focus_search_next_frame = true;
+        #[cfg(windows)]
+        {
+            use windows::core::PCWSTR;
+            use windows::Win32::UI::WindowsAndMessaging::{
+                FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOW,
+            };
+            let title: Vec<u16> = "fast-search"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            if let Ok(hwnd) = unsafe { FindWindowW(None, PCWSTR(title.as_ptr())) } {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+            }
+        }
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);

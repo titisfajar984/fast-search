@@ -455,7 +455,7 @@ impl Default for AppConfig {
             show_offline_drives: true,
             preview_open: true,
             fuzzy_search: true,
-            minimize_to_tray: true,
+            minimize_to_tray: false,
             pinned_paths: Vec::new(),
             recent_searches: Vec::new(),
         }
