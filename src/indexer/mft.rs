@@ -1,27 +1,30 @@
 use crate::model::{DriveInfo, VolumeData};
+#[cfg(all(windows, feature = "ntfs-mft"))]
 use std::collections::HashMap;
+#[cfg(all(windows, feature = "ntfs-mft"))]
 use std::ffi::c_void;
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ntfs-mft"))]
 use windows::core::PCWSTR;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ntfs-mft"))]
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ntfs-mft"))]
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
     FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
 };
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ntfs-mft"))]
 use windows::Win32::System::IO::DeviceIoControl;
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ntfs-mft"))]
 use windows::Win32::System::Ioctl::{
     FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, MFT_ENUM_DATA_V0, USN_JOURNAL_DATA_V0,
     USN_RECORD_V2,
 };
 
 /// Ultra-low-RAM NTFS MFT scan into a contiguous `VolumeData` arena.
-/// Immediately frees all temporary buffers (`dir_map`, `raw_records`) before returning!
-#[cfg(windows)]
+/// Gated behind the optional `ntfs-mft` Cargo feature so the default public release binary
+/// never opens raw disk volume handles (`\\.\C:`), minimizing Windows Defender false positives.
+#[cfg(all(windows, feature = "ntfs-mft"))]
 pub fn scan_ntfs_mft(
     drive: &DriveInfo,
     excluded_folders: &[String],
@@ -197,7 +200,7 @@ pub fn scan_ntfs_mft(
     Ok(data)
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "ntfs-mft"))]
 fn open_volume_handle(letter: char) -> Result<HANDLE, String> {
     let vol_path = format!("\\\\.\\{}:", letter);
     let wide: Vec<u16> = vol_path.encode_utf16().chain(std::iter::once(0)).collect();
@@ -216,6 +219,7 @@ fn open_volume_handle(letter: char) -> Result<HANDLE, String> {
     Ok(handle)
 }
 
+#[cfg(all(windows, feature = "ntfs-mft"))]
 fn resolve_dir_path(
     frn: u64,
     dir_map: &HashMap<u64, (u64, u32, u16)>,
@@ -245,10 +249,10 @@ fn resolve_dir_path(
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(all(windows, feature = "ntfs-mft")))]
 pub fn scan_ntfs_mft(
     _drive: &DriveInfo,
     _excluded_folders: &[String],
 ) -> Result<VolumeData, String> {
-    Err("Windows only".to_string())
+    Err("NTFS MFT feature disabled in default build".to_string())
 }

@@ -136,6 +136,7 @@ The standalone binary is created at `target\release\fast-search.exe`.
 - **100% Offline** — Zero network requests, zero telemetry, zero background cloud sync.
 - **Transparent Releases** — Automated builds via [GitHub Actions](.github/workflows/release.yml) with `cargo clippy -- -D warnings`, full unit tests, and `SHA256SUMS.txt`.
 - **Safe Local Cache** — Stored strictly under `%LOCALAPPDATA%\fast-search` with an 8-byte magic + schema version header and hard deserialization size caps.
+- **About Windows SmartScreen** — Because `fast-search` is an independent open-source project without a paid EV Code Signing certificate yet, Windows SmartScreen may show *"Windows protected your PC"* on first run. Click **More info → Run anyway**, verify the file against `SHA256SUMS.txt` built by GitHub Actions, or build directly from source with `cargo build --release`.
 
 ---
 

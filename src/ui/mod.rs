@@ -193,7 +193,30 @@ impl FastSearchApp {
             return;
         }
         self.record_recent_search();
-        let _ = Command::new("cmd").args(["/C", "start", "", path]).spawn();
+        // Use official Windows ShellExecuteW instead of spawning cmd.exe (cleaner & avoids AV heuristics)
+        #[cfg(windows)]
+        {
+            use windows::core::PCWSTR;
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+            let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+            let target: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                ShellExecuteW(
+                    None,
+                    PCWSTR(op.as_ptr()),
+                    PCWSTR(target.as_ptr()),
+                    None,
+                    None,
+                    SW_SHOWNORMAL,
+                );
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = Command::new("xdg-open").arg(path).spawn();
+        }
     }
 
     fn reveal_in_explorer(&mut self, path: &str, is_online: bool) {
