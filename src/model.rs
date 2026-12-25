@@ -446,6 +446,7 @@ impl Default for AppConfig {
                 "Windows\\SoftwareDistribution".to_string(),
                 "Windows\\Installer".to_string(),
                 "Windows\\assembly".to_string(),
+                "Windows\\System32\\DriverStore".to_string(),
                 "ProgramData\\Microsoft\\Windows Defender".to_string(),
                 "ProgramData\\Package Cache".to_string(),
                 "AppData\\Local\\Temp".to_string(),

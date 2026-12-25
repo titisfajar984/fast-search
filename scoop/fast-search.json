@@ -1,11 +1,11 @@
 {
-    "version": "0.5.1",
+    "version": "0.5.2",
     "description": "All-rounder offline Windows file search in Rust (~33 MB RAM) — instant search & async preview for all files across internal and external drives.",
     "homepage": "https://github.com/titisfajar984/fast-search",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/titisfajar984/fast-search/releases/download/v0.5.1/fast-search.exe"
+            "url": "https://github.com/titisfajar984/fast-search/releases/download/v0.5.2/fast-search.exe"
         }
     },
     "bin": "fast-search.exe",

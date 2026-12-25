@@ -230,7 +230,15 @@ fn scan_single_drive_low_ram(
         Err(_) => {
             drive.method = IndexMethod::ParallelWalker;
             if !had_cache {
-                // Stream directly into IndexStore's SINGLE VolumeData (zero duplicate copy!)
+                // Pre-reserve arena capacity so Vec doesn't reallocate repeatedly during fast NVMe scans
+                if let Ok(mut s) = store.write() {
+                    if let Some(vol) = s.volumes.get_mut(&key) {
+                        let v = Arc::make_mut(&mut vol.data);
+                        v.entries.reserve(65_536);
+                        v.name_arena.reserve(2 * 1024 * 1024);
+                        v.dir_arena.reserve(512 * 1024);
+                    }
+                }
                 let last_repaint = std::sync::Mutex::new(Instant::now() - Duration::from_secs(2));
                 walker::walk_drive_into(&drive, excluded, |batches| {
                     if let Ok(mut s) = store.write() {
@@ -241,7 +249,7 @@ fn scan_single_drive_low_ram(
                         }
                     }
                     let mut last = last_repaint.lock().unwrap_or_else(|e| e.into_inner());
-                    if last.elapsed() >= Duration::from_millis(600) {
+                    if last.elapsed() >= Duration::from_millis(750) {
                         *last = Instant::now();
                         if let Ok(mut s) = store.write() {
                             s.revision += 1;

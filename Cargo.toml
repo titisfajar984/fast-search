@@ -1,6 +1,6 @@
 [package]
 name = "fast-search"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 description = "All-rounder offline Windows file search in Rust (~33 MB RAM) — instant search & async preview for all files across internal and external drives"
 license = "MIT"
