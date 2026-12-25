@@ -1,5 +1,8 @@
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::Duration;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -9,23 +12,22 @@ pub enum SystemAction {
     ExitApp,
 }
 
-/// Manages System Tray icon + Global Hotkey (`Alt + Space`) safely.
-/// Never panics if another application already owns `Alt + Space`.
+/// Manages System Tray icon + Global Hotkey (`Alt + Space`) using a dedicated background
+/// event listener thread that ONLY wakes egui when an actual hotkey/tray event happens
+/// (0 periodic repaints -> eliminates OpenGL flickering and keeps idle CPU at 0.0%!).
 pub struct SystemIntegration {
     _tray: Option<TrayIcon>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
-    hotkey_id: Option<u32>,
-    show_id: MenuId,
-    exit_id: MenuId,
+    action_rx: Receiver<SystemAction>,
     pub hotkey_registered: bool,
 }
 
 impl SystemIntegration {
-    pub fn init() -> Self {
-        let show_item = MenuItem::new("Tampilkan fast-search  (Alt+Space)", true, None);
+    pub fn init(ctx: egui::Context) -> Self {
+        let show_item = MenuItem::new("Tampilkan Fast Search  (Alt+Space)", true, None);
         let exit_item = MenuItem::new("Keluar", true, None);
-        let show_id = show_item.id().clone();
-        let exit_id = exit_item.id().clone();
+        let show_id: MenuId = show_item.id().clone();
+        let exit_id: MenuId = exit_item.id().clone();
 
         let menu = Menu::new();
         let _ = menu.append(&show_item);
@@ -33,7 +35,7 @@ impl SystemIntegration {
 
         let tray = load_tray_icon().and_then(|icon| {
             TrayIconBuilder::new()
-                .with_tooltip("fast-search — Tekan Alt+Space untuk mencari")
+                .with_tooltip("Fast Search — Tekan Alt+Space untuk mencari")
                 .with_icon(icon)
                 .with_menu(Box::new(menu))
                 .build()
@@ -51,39 +53,54 @@ impl SystemIntegration {
             }
         }
 
+        let (action_tx, action_rx) = mpsc::channel();
+        thread::spawn(move || loop {
+            let mut woke = false;
+
+            while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
+                if Some(ev.id) == hotkey_id && ev.state == HotKeyState::Pressed {
+                    let _ = action_tx.send(SystemAction::ToggleWindow);
+                    woke = true;
+                }
+            }
+
+            while let Ok(ev) = MenuEvent::receiver().try_recv() {
+                if ev.id == show_id {
+                    let _ = action_tx.send(SystemAction::ShowWindow);
+                    woke = true;
+                } else if ev.id == exit_id {
+                    let _ = action_tx.send(SystemAction::ExitApp);
+                    woke = true;
+                }
+            }
+
+            while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+                if matches!(ev, TrayIconEvent::DoubleClick { .. }) {
+                    let _ = action_tx.send(SystemAction::ShowWindow);
+                    woke = true;
+                }
+            }
+
+            if woke {
+                ctx.request_repaint();
+            }
+
+            thread::sleep(Duration::from_millis(80));
+        });
+
         Self {
             _tray: tray,
             _hotkey_manager: hotkey_manager,
-            hotkey_id,
-            show_id,
-            exit_id,
+            action_rx,
             hotkey_registered,
         }
     }
 
     pub fn poll_actions(&self) -> Vec<SystemAction> {
         let mut actions = Vec::new();
-
-        while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
-            if Some(ev.id) == self.hotkey_id && ev.state == HotKeyState::Pressed {
-                actions.push(SystemAction::ToggleWindow);
-            }
+        while let Ok(act) = self.action_rx.try_recv() {
+            actions.push(act);
         }
-
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            if ev.id == self.show_id {
-                actions.push(SystemAction::ShowWindow);
-            } else if ev.id == self.exit_id {
-                actions.push(SystemAction::ExitApp);
-            }
-        }
-
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-            if matches!(ev, TrayIconEvent::DoubleClick { .. }) {
-                actions.push(SystemAction::ShowWindow);
-            }
-        }
-
         actions
     }
 }

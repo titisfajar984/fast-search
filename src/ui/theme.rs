@@ -54,6 +54,8 @@ pub fn apply_theme(ctx: &egui::Context) {
     style.spacing.button_padding = egui::vec2(10.0, 6.0);
     style.spacing.window_margin = Margin::same(14.0);
     style.spacing.scroll.bar_width = 7.0;
+    // Prevent I-beam text-selection cursor on sidebar items, headers, and cards!
+    style.interaction.selectable_labels = false;
 
     let mut visuals = Visuals::light();
     visuals.panel_fill = Palette::CANVAS;

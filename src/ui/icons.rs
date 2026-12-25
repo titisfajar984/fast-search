@@ -15,7 +15,10 @@ pub fn draw_search_icon(painter: &Painter, rect: Rect, color: Color32) {
 
 pub fn draw_category_icon(ui: &mut Ui, category: FileCategory, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let p = ui.painter();
+    paint_category_icon(ui.painter(), rect, category);
+}
+
+pub fn paint_category_icon(p: &Painter, rect: Rect, category: FileCategory) {
     let s = rect.width().min(rect.height());
 
     match category {
@@ -166,37 +169,5 @@ pub fn draw_category_icon(ui: &mut Ui, category: FileCategory, size: f32) {
                 Stroke::new(1.2_f32, color),
             );
         }
-    }
-}
-
-pub fn draw_drive_dot(ui: &mut Ui, online: bool, scanning: bool, external: bool) {
-    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-    let color = if scanning {
-        Palette::AMBER
-    } else if !online {
-        Palette::INK_MUTED
-    } else if external {
-        Palette::IMAGE
-    } else {
-        Palette::LIME
-    };
-    ui.painter().circle_filled(rect.center(), 4.0_f32, color);
-}
-
-/// Draws a sleek lime-green horizontal progress bar like the reference's "Monthly spending limit" bar.
-pub fn draw_storage_bar(ui: &mut Ui, used_ratio: f32, height: f32) {
-    let ratio = used_ratio.clamp(0.0, 1.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let p = ui.painter();
-    let r = Rounding::same(height * 0.5);
-    p.rect_filled(rect, r, Palette::PILL_BG);
-    if ratio > 0.01 {
-        let fill_color = if ratio > 0.90 {
-            Palette::AMBER
-        } else {
-            Palette::LIME
-        };
-        let fill_rect = Rect::from_min_size(rect.min, vec2(rect.width() * ratio, rect.height()));
-        p.rect_filled(fill_rect, r, fill_color);
     }
 }

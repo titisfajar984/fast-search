@@ -11,14 +11,14 @@ use crate::search::{execute_search, SearchOptions};
 use crate::tray::{SystemAction, SystemIntegration};
 use crate::ui::theme::Palette;
 use egui::{
-    vec2, Align, Button, Color32, Frame, Key, Layout, Margin, Rect, RichText, Rounding, Sense,
-    Stroke, TextEdit, ViewportCommand,
+    vec2, Align, Button, Color32, CursorIcon, Frame, Key, Layout, Margin, Rect, RichText, Rounding,
+    Sense, Stroke, TextEdit, ViewportCommand,
 };
 use std::collections::HashSet;
 use std::process::Command;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const MAX_RECENT_SEARCHES: usize = 8;
 
@@ -74,7 +74,7 @@ impl FastSearchApp {
 
         let logo_texture = load_logo_texture(&cc.egui_ctx);
         let preview = PreviewController::new(cc.egui_ctx.clone());
-        let sys = SystemIntegration::init();
+        let sys = SystemIntegration::init(cc.egui_ctx.clone());
 
         Self {
             store,
@@ -262,8 +262,6 @@ impl FastSearchApp {
                 }
             }
         }
-
-        ctx.request_repaint_after(Duration::from_millis(250));
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -568,20 +566,16 @@ impl FastSearchApp {
                         ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new(if mft_active {
-                                    "NTFS MFT Turbo"
-                                } else {
-                                    "Indeks Cepat Aktif"
-                                })
-                                .strong()
-                                .size(12.5)
-                                .color(Palette::INK),
+                                RichText::new("Pencarian Cepat Aktif")
+                                    .strong()
+                                    .size(12.5)
+                                    .color(Palette::INK),
                             );
                             ui.label(
                                 RichText::new(if mft_active {
-                                    "Real-time USN Journal aktif & hemat RAM."
+                                    "Otomatis memantau semua drive secara real-time."
                                 } else {
-                                    "Jalan tanpa Admin • Cache lokal & hemat RAM."
+                                    "Otomatis memindai drive internal & eksternal."
                                 })
                                 .size(11.0)
                                 .color(Palette::INK_SECONDARY),
@@ -617,10 +611,12 @@ impl FastSearchApp {
         active: bool,
         badge: Option<usize>,
     ) -> bool {
-        let h = 32.0;
+        let h = 34.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 
         if ui.is_rect_visible(rect) {
+            let p = ui.painter();
             let bg = if active {
                 Palette::PILL_BG
             } else if resp.hovered() {
@@ -629,49 +625,52 @@ impl FastSearchApp {
                 Color32::TRANSPARENT
             };
             if bg != Color32::TRANSPARENT {
-                ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
+                p.rect_filled(rect, Rounding::same(8.0), bg);
             }
             if active {
                 let bar = Rect::from_min_size(
                     egui::pos2(rect.left(), rect.top() + 7.0),
                     vec2(3.0, rect.height() - 14.0),
                 );
-                ui.painter()
-                    .rect_filled(bar, Rounding::same(2.0), Palette::INK);
+                p.rect_filled(bar, Rounding::same(2.0), Palette::INK);
             }
 
-            let mut child = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(rect.shrink2(vec2(10.0, 2.0)))
-                    .layout(Layout::left_to_right(Align::Center)),
+            // Paint category icon directly (no child widgets stealing clicks or showing I-beam!)
+            let icon_rect = Rect::from_center_size(
+                egui::pos2(rect.left() + 18.0, rect.center().y),
+                vec2(15.0, 15.0),
             );
-            icons::draw_category_icon(&mut child, cat, 15.0);
+            icons::paint_category_icon(p, icon_rect, cat);
+
             if !self.sidebar_collapsed {
-                child.label(
-                    RichText::new(label)
-                        .size(12.8)
-                        .strong()
-                        .color(if active {
-                            Palette::INK
-                        } else {
-                            Palette::INK_SECONDARY
-                        }),
+                let text_color = if active {
+                    Palette::INK
+                } else {
+                    Palette::INK_SECONDARY
+                };
+                p.text(
+                    egui::pos2(rect.left() + 34.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(13.0),
+                    text_color,
                 );
+
                 if let Some(count) = badge {
-                    child.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        Frame::none()
-                            .fill(Palette::INK)
-                            .rounding(Rounding::same(10.0))
-                            .inner_margin(Margin::symmetric(6.0, 1.0))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(count.to_string())
-                                        .size(10.0)
-                                        .strong()
-                                        .color(Palette::SURFACE),
-                                );
-                            });
-                    });
+                    let count_str = count.to_string();
+                    let badge_w = (count_str.len() as f32 * 7.0 + 12.0).max(22.0);
+                    let badge_rect = Rect::from_center_size(
+                        egui::pos2(rect.right() - badge_w * 0.5 - 8.0, rect.center().y),
+                        vec2(badge_w, 18.0),
+                    );
+                    p.rect_filled(badge_rect, Rounding::same(9.0), Palette::INK);
+                    p.text(
+                        badge_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        count_str,
+                        egui::FontId::proportional(10.0),
+                        Palette::SURFACE,
+                    );
                 }
             }
         }
@@ -685,82 +684,103 @@ impl FastSearchApp {
 
     fn draw_sidebar_drive_item(&mut self, ui: &mut egui::Ui, d: &DriveInfo) {
         let active = self.selected_drive == Some(d.letter);
-        let fill = if active {
-            Palette::LIME_SOFT
-        } else {
-            Palette::SURFACE
-        };
-        let stroke = if active {
-            Stroke::new(1.0_f32, Palette::LIME)
-        } else {
-            Stroke::new(1.0_f32, Palette::BORDER)
-        };
+        let h = if d.total_bytes > 0 { 44.0 } else { 32.0 };
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 
-        let resp = Frame::none()
-            .fill(fill)
-            .stroke(stroke)
-            .rounding(Rounding::same(9.0))
-            .inner_margin(Margin::symmetric(9.0, 6.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    icons::draw_drive_dot(ui, d.is_online, d.is_scanning, d.is_external());
-                    let title = if d.label.is_empty() {
-                        format!("Drive {}:", d.letter)
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            let fill = if active {
+                Palette::LIME_SOFT
+            } else if resp.hovered() {
+                Palette::SURFACE_SUBTLE
+            } else {
+                Palette::SURFACE
+            };
+            let stroke = if active {
+                Stroke::new(1.0_f32, Palette::LIME)
+            } else {
+                Stroke::new(1.0_f32, Palette::BORDER)
+            };
+            p.rect(rect, Rounding::same(9.0), fill, stroke);
+
+            let top_y = rect.top() + 14.0;
+            let dot_color = if d.is_scanning {
+                Palette::AMBER
+            } else if !d.is_online {
+                Palette::INK_MUTED
+            } else if d.is_external() {
+                Palette::IMAGE
+            } else {
+                Palette::LIME
+            };
+            p.circle_filled(egui::pos2(rect.left() + 14.0, top_y), 4.0_f32, dot_color);
+
+            let title = if d.label.is_empty() {
+                format!("Drive {}:", d.letter)
+            } else {
+                format!("{}: {}", d.letter, d.label)
+            };
+            let right_label = if !d.is_online {
+                ("OFFLINE".to_string(), Palette::AMBER_TEXT)
+            } else if d.is_scanning {
+                ("memindai".to_string(), Palette::AMBER_TEXT)
+            } else {
+                (format_compact(d.file_count), Palette::INK_SECONDARY)
+            };
+
+            let title_clip = Rect::from_min_max(
+                egui::pos2(rect.left() + 24.0, rect.top()),
+                egui::pos2(rect.right() - 56.0, rect.top() + 26.0),
+            );
+            p.with_clip_rect(title_clip).text(
+                egui::pos2(rect.left() + 24.0, top_y),
+                egui::Align2::LEFT_CENTER,
+                title,
+                egui::FontId::proportional(12.0),
+                if d.is_online {
+                    Palette::INK
+                } else {
+                    Palette::INK_MUTED
+                },
+            );
+
+            p.text(
+                egui::pos2(rect.right() - 10.0, top_y),
+                egui::Align2::RIGHT_CENTER,
+                right_label.0,
+                egui::FontId::proportional(10.0),
+                right_label.1,
+            );
+
+            if d.total_bytes > 0 {
+                let bar_rect = Rect::from_min_max(
+                    egui::pos2(rect.left() + 10.0, rect.bottom() - 12.0),
+                    egui::pos2(rect.right() - 10.0, rect.bottom() - 7.5),
+                );
+                let used = (d.total_bytes.saturating_sub(d.free_bytes) as f32
+                    / d.total_bytes as f32)
+                    .clamp(0.0, 1.0);
+                p.rect_filled(bar_rect, Rounding::same(2.2), Palette::PILL_BG);
+                if used > 0.01 {
+                    let fill_c = if used > 0.90 {
+                        Palette::AMBER
                     } else {
-                        format!("{}: {}", d.letter, d.label)
+                        Palette::LIME
                     };
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(title)
-                                .size(12.0)
-                                .strong()
-                                .color(if d.is_online {
-                                    Palette::INK
-                                } else {
-                                    Palette::INK_MUTED
-                                }),
-                        )
-                        .truncate(),
+                    p.rect_filled(
+                        Rect::from_min_size(bar_rect.min, vec2(bar_rect.width() * used, bar_rect.height())),
+                        Rounding::same(2.2),
+                        fill_c,
                     );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if !d.is_online {
-                            ui.label(
-                                RichText::new("OFFLINE")
-                                    .size(9.0)
-                                    .strong()
-                                    .color(Palette::AMBER_TEXT),
-                            );
-                        } else if d.is_scanning {
-                            ui.label(
-                                RichText::new("scan")
-                                    .size(10.0)
-                                    .color(Palette::AMBER_TEXT),
-                            );
-                        } else {
-                            ui.label(
-                                RichText::new(format_compact(d.file_count))
-                                    .size(10.5)
-                                    .color(Palette::INK_SECONDARY),
-                            );
-                        }
-                    });
-                });
-                if d.total_bytes > 0 {
-                    ui.add_space(4.0);
-                    let used = d.total_bytes.saturating_sub(d.free_bytes) as f32
-                        / d.total_bytes as f32;
-                    icons::draw_storage_bar(ui, used, 4.5);
                 }
-            })
-            .response
-            .interact(Sense::click());
+            }
+        }
 
         let tip = format!(
-            "{}\nFS: {} | Status: {}\nFile: {}\nBebas: {} / {}",
+            "{}\nStatus: {}\nFile: {}\nKapasitas bebas: {} / {}",
             d.display_name(),
-            if d.fs_type.is_empty() { "-" } else { &d.fs_type },
-            if d.is_online { "Online" } else { "Offline (Index tersimpan)" },
+            if d.is_online { "Online" } else { "Offline (tersimpan di cache)" },
             format_count(d.file_count),
             format_bytes(d.free_bytes),
             format_bytes(d.total_bytes),
@@ -797,9 +817,7 @@ impl FastSearchApp {
                             TextEdit::singleline(&mut self.query)
                                 .frame(false)
                                 .desired_width(ui.available_width() - 22.0)
-                                .hint_text(
-                                    "Quick search... (ext:pdf, size:>50mb, dm:7d, content:\"teks\")",
-                                ),
+                                .hint_text("Cari file atau folder di seluruh laptop..."),
                         );
                         if self.focus_search_next_frame {
                             resp.request_focus();
@@ -935,7 +953,7 @@ impl FastSearchApp {
                         });
                         ui.label(
                             RichText::new(format!(
-                                "Hasil cocok dari {} file terindeks ({} drive)",
+                                "Ditemukan dari {} file di {} drive",
                                 format_count(total_files),
                                 drives.len()
                             ))
@@ -947,12 +965,18 @@ impl FastSearchApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let any_scanning = drives.iter().any(|d| d.is_scanning);
                         if any_scanning {
-                            ui.label(
-                                RichText::new("Mengindeks (low-CPU)...")
-                                    .size(11.5)
-                                    .color(Palette::AMBER_TEXT),
-                            );
-                            ui.spinner();
+                            Frame::none()
+                                .fill(Palette::AMBER_SOFT)
+                                .rounding(Rounding::same(8.0))
+                                .inner_margin(Margin::symmetric(10.0, 5.0))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Sedang memindai drive...")
+                                            .size(11.5)
+                                            .strong()
+                                            .color(Palette::AMBER_TEXT),
+                                    );
+                                });
                         } else if let Some((ref msg, _)) = self.toast_msg {
                             Frame::none()
                                 .fill(Palette::LIME_SOFT)
@@ -1089,6 +1113,7 @@ impl FastSearchApp {
                         vec2(ui.available_width(), row_height),
                         Sense::click(),
                     );
+                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 
                     if ui.is_rect_visible(rect) {
                         let p = ui.painter();
@@ -1290,6 +1315,7 @@ impl FastSearchApp {
             label.to_string()
         };
         let (rect, resp) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click());
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         if ui.is_rect_visible(rect) {
             let color = if active || resp.hovered() {
                 Palette::INK
