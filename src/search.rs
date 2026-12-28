@@ -1,9 +1,9 @@
 use crate::indexer::IndexStore;
-use crate::model::{DisplayEntry, FileCategory, SortField};
+use crate::model::{DisplayEntry, FileCategory, SortField, ViewMode};
 use crate::preview::is_text_ext;
 use crate::query::{ParsedQuery, SizeOp};
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::time::Instant;
@@ -13,14 +13,19 @@ pub struct SearchOutput {
     pub total_matched: usize,
     pub elapsed_ms: f64,
     pub content_search_active: bool,
+    /// In Duplicates mode, estimated bytes recoverable by keeping 1 copy per group.
+    pub reclaimable_bytes: u64,
+    pub duplicate_groups: usize,
 }
 
 const MAX_DISPLAY_RESULTS: usize = 2000;
 const MAX_CONTENT_CANDIDATES: usize = 2000;
 const MAX_CONTENT_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MIN_DUPLICATE_SIZE_BYTES: u64 = 1024; // Ignore tiny <1 KB system/empty files in Duplicate Finder
 
 pub struct SearchOptions<'a> {
     pub raw_query: &'a str,
+    pub view_mode: ViewMode,
     pub chip_category: FileCategory,
     pub selected_drive: Option<char>,
     pub include_offline: bool,
@@ -31,17 +36,15 @@ pub struct SearchOptions<'a> {
     pub sort_asc: bool,
 }
 
-/// Lightweight 8-byte match handle — ZERO String allocations until AFTER truncating to 2,000 rows!
 #[derive(Clone, Copy)]
 struct MatchRef {
     vol_idx: u16,
     entry_idx: u32,
     score: i16,
+    dup_count: u32,
 }
 
-/// Ultra-low-RAM parallel search:
-/// Evaluates millions of arena entries with ZERO heap allocations, sorts 8-byte handles,
-/// truncates to 2,000, and ONLY materializes `DisplayEntry` for the final 2,000 visible items (< 0.4 MB)!
+/// Ultra-low-RAM parallel search & Stage 5 utilities (Largest Files + Duplicate Finder).
 pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOutput {
     let start = Instant::now();
     let parsed = ParsedQuery::parse(opts.raw_query);
@@ -57,9 +60,14 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
         .filter(|v| effective_drive.is_none_or(|d| v.drive.letter == d))
         .collect();
 
-    // Fast path when query & filters are empty and default Name sort is active:
-    // avoid even allocating a 1M MatchRef vec (takes < 0.2 ms and ~0 MB RAM!).
-    let no_query_filters = parsed.text_tokens.is_empty()
+    // Stage 5 — Duplicate Finder mode (2-pass low-RAM grouping by case-insensitive name + exact size)
+    if opts.view_mode == ViewMode::Duplicates {
+        return find_duplicates(&volumes, parsed_ref, opts, start);
+    }
+
+    // Fast path for empty Search mode
+    let no_query_filters = opts.view_mode == ViewMode::Search
+        && parsed.text_tokens.is_empty()
         && parsed.extensions.is_empty()
         && parsed.size_filter.is_none()
         && parsed.modified_after.is_none()
@@ -90,6 +98,7 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
                     is_dir: e.is_dir(),
                     is_online,
                     drive_label: drive_label.clone(),
+                    dup_group_count: 0,
                 });
             }
             if items.len() >= MAX_DISPLAY_RESULTS {
@@ -101,8 +110,12 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
             total_matched,
             elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
             content_search_active: false,
+            reclaimable_bytes: 0,
+            duplicate_groups: 0,
         };
     }
+
+    let largest_mode = opts.view_mode == ViewMode::LargestFiles;
 
     let mut matches: Vec<MatchRef> = volumes
         .par_iter()
@@ -116,6 +129,9 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
                 .iter()
                 .enumerate()
                 .filter_map(move |(entry_idx, e)| {
+                    if largest_mode && (e.is_dir() || e.size_bytes() == 0) {
+                        return None;
+                    }
                     if effective_category != FileCategory::All
                         && e.category() != effective_category
                     {
@@ -190,6 +206,7 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
                         vol_idx: v_idx,
                         entry_idx: entry_idx as u32,
                         score,
+                        dup_count: 0,
                     })
                 })
         })
@@ -213,9 +230,15 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
     }
 
     let total_matched = matches.len();
-    let use_relevance = !parsed.text_tokens.is_empty() && opts.sort_field == SortField::Name;
+    let effective_sort = if largest_mode {
+        SortField::Size
+    } else {
+        opts.sort_field
+    };
+    let effective_asc = if largest_mode { false } else { opts.sort_asc };
+    let use_relevance =
+        !largest_mode && !parsed.text_tokens.is_empty() && effective_sort == SortField::Name;
 
-    // Sort 8-byte MatchRefs BEFORE materializing any Strings!
     matches.par_sort_unstable_by(|a, b| {
         if use_relevance {
             let ord = b.score.cmp(&a.score);
@@ -228,13 +251,13 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
         let ea = &va.entries[a.entry_idx as usize];
         let eb = &vb.entries[b.entry_idx as usize];
 
-        let ord = match opts.sort_field {
+        let ord = match effective_sort {
             SortField::Name => cmp_ascii_icase(va.entry_name(ea), vb.entry_name(eb)),
             SortField::Path => va.parent_dir(ea).cmp(vb.parent_dir(eb)),
             SortField::Size => ea.size_bytes().cmp(&eb.size_bytes()),
             SortField::Modified => ea.modified_secs.cmp(&eb.modified_secs),
         };
-        if opts.sort_asc {
+        if effective_asc {
             ord
         } else {
             ord.reverse()
@@ -245,8 +268,148 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
         matches.truncate(MAX_DISPLAY_RESULTS);
     }
 
-    // Materialize ONLY the top 2,000 DisplayEntry items (< 0.4 MB!)
-    let items: Vec<DisplayEntry> = matches
+    let items = materialize_matches(&volumes, matches);
+
+    SearchOutput {
+        items,
+        total_matched,
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        content_search_active,
+        reclaimable_bytes: 0,
+        duplicate_groups: 0,
+    }
+}
+
+/// Fast 2-pass Duplicate Finder:
+/// Pass 1 counts `(fnv1a_lower_name, size)` with ZERO heap String allocations.
+/// Pass 2 collects only colliding candidates (>= 2), verifies exact `(name_lower, size)`,
+/// and ranks groups by wasted bytes (`size * (count - 1)`) descending!
+fn find_duplicates(
+    volumes: &[&crate::indexer::VolumeState],
+    parsed: &ParsedQuery,
+    opts: &SearchOptions<'_>,
+    start: Instant,
+) -> SearchOutput {
+    let effective_category = parsed.type_filter.unwrap_or(opts.chip_category);
+
+    // Pass 1: count (hash(name_lower), size_packed) -> u16
+    let mut hash_counts: HashMap<(u64, u32), u16> = HashMap::with_capacity(32_768);
+    for vol in volumes {
+        let data = &vol.data;
+        for e in &data.entries {
+            if e.is_dir() || e.size_bytes() < MIN_DUPLICATE_SIZE_BYTES {
+                continue;
+            }
+            if effective_category != FileCategory::All && e.category() != effective_category {
+                continue;
+            }
+            let h = fnv1a_icase(data.entry_name(e));
+            let c = hash_counts.entry((h, e.size_packed)).or_insert(0);
+            *c = c.saturating_add(1);
+        }
+    }
+
+    // Pass 2: group only real collisions by (name_lower, size_bytes)
+    let mut groups: HashMap<(String, u64), Vec<(u16, u32)>> = HashMap::new();
+    for (vol_idx, vol) in volumes.iter().enumerate() {
+        let data = &vol.data;
+        let v_idx = vol_idx as u16;
+        for (entry_idx, e) in data.entries.iter().enumerate() {
+            if e.is_dir() || e.size_bytes() < MIN_DUPLICATE_SIZE_BYTES {
+                continue;
+            }
+            if effective_category != FileCategory::All && e.category() != effective_category {
+                continue;
+            }
+            let name = data.entry_name(e);
+            let h = fnv1a_icase(name);
+            if hash_counts.get(&(h, e.size_packed)).copied().unwrap_or(0) < 2 {
+                continue;
+            }
+            if !parsed.text_tokens.is_empty()
+                && !parsed
+                    .text_tokens
+                    .iter()
+                    .all(|tok| contains_ascii_icase(name, tok))
+            {
+                continue;
+            }
+            if !parsed.extensions.is_empty() {
+                let ext = data.entry_ext(e);
+                if !parsed
+                    .extensions
+                    .iter()
+                    .any(|wanted| wanted.eq_ignore_ascii_case(ext))
+                {
+                    continue;
+                }
+            }
+            groups
+                .entry((name.to_ascii_lowercase(), e.size_bytes()))
+                .or_default()
+                .push((v_idx, entry_idx as u32));
+        }
+    }
+
+    struct DupGroup {
+        wasted: u64,
+        count: u32,
+        refs: Vec<(u16, u32)>,
+    }
+    let mut dup_groups: Vec<DupGroup> = Vec::new();
+    let mut reclaimable_bytes: u64 = 0;
+    let mut total_matched: usize = 0;
+
+    for ((_, sz), refs) in groups {
+        if refs.len() >= 2 {
+            let count = refs.len() as u32;
+            let wasted = sz.saturating_mul((refs.len() - 1) as u64);
+            reclaimable_bytes = reclaimable_bytes.saturating_add(wasted);
+            total_matched += refs.len();
+            dup_groups.push(DupGroup {
+                wasted,
+                count,
+                refs,
+            });
+        }
+    }
+
+    // Largest reclaimable space first
+    dup_groups.sort_unstable_by_key(|g| std::cmp::Reverse(g.wasted));
+    let duplicate_groups = dup_groups.len();
+
+    let mut flat: Vec<MatchRef> = Vec::with_capacity(MAX_DISPLAY_RESULTS.min(total_matched));
+    'outer: for g in dup_groups {
+        for (vol_idx, entry_idx) in g.refs {
+            if flat.len() >= MAX_DISPLAY_RESULTS {
+                break 'outer;
+            }
+            flat.push(MatchRef {
+                vol_idx,
+                entry_idx,
+                score: 0,
+                dup_count: g.count,
+            });
+        }
+    }
+
+    let items = materialize_matches(volumes, flat);
+
+    SearchOutput {
+        items,
+        total_matched,
+        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        content_search_active: false,
+        reclaimable_bytes,
+        duplicate_groups,
+    }
+}
+
+fn materialize_matches(
+    volumes: &[&crate::indexer::VolumeState],
+    matches: Vec<MatchRef>,
+) -> Vec<DisplayEntry> {
+    matches
         .into_iter()
         .map(|m| {
             let vol = volumes[m.vol_idx as usize];
@@ -262,16 +425,20 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
                 is_dir: e.is_dir(),
                 is_online: vol.drive.is_online,
                 drive_label: vol.drive.display_name(),
+                dup_group_count: m.dup_count,
             }
         })
-        .collect();
+        .collect()
+}
 
-    SearchOutput {
-        items,
-        total_matched,
-        elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
-        content_search_active,
+#[inline]
+fn fnv1a_icase(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b.to_ascii_lowercase() as u64;
+        h = h.wrapping_mul(0x100000001b3);
     }
+    h
 }
 
 #[inline]
@@ -374,27 +541,11 @@ fn file_contains_text(path: &str, needle_lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::indexer::{IndexStore, VolumeState};
+    use crate::model::{DriveInfo, DriveKind, IndexMethod, VolumeData};
+    use std::sync::Arc;
 
-    #[test]
-    fn fuzzy_matches_abbreviated_names() {
-        let s1 = fuzzy_match_score("lapkeu", "Laporan_Keuangan_2026.xlsx");
-        assert!(s1.is_some());
-        let s2 = fuzzy_match_score("xyz999", "Laporan_Keuangan_2026.xlsx");
-        assert!(s2.is_none());
-    }
-
-    #[test]
-    fn ascii_icase_substring_works() {
-        assert!(contains_ascii_icase("C:\\Users\\Downloads\\Tugas_Akhir.PDF", "tugas"));
-        assert!(!contains_ascii_icase("C:\\Users\\Downloads\\Foto.png", "tugas"));
-    }
-
-    #[test]
-    fn search_respects_offline_toggle_and_filters() {
-        use crate::indexer::{IndexStore, VolumeState};
-        use crate::model::{DriveInfo, DriveKind, IndexMethod, VolumeData};
-        use std::sync::Arc;
-
+    fn sample_store() -> IndexStore {
         let mut store = IndexStore::default();
         let mut online_data = VolumeData::default();
         let d0 = online_data.push_dir("C:\\Docs");
@@ -404,6 +555,7 @@ mod tests {
         let mut offline_data = VolumeData::default();
         let d1 = offline_data.push_dir("E:\\Backup");
         offline_data.push_entry("Laporan_Arsip.pdf", d1, 20_000_000, 1700000000, false);
+        offline_data.push_entry("Laporan_2026.pdf", d1, 5_000_000, 1700000000, false);
 
         store.volumes.insert(
             (1, 'C'),
@@ -438,19 +590,39 @@ mod tests {
                     free_bytes: 50,
                     is_online: false,
                     is_scanning: false,
-                    file_count: 1,
+                    file_count: 2,
                     method: IndexMethod::CachedOffline,
                     last_indexed_secs: 0,
                 },
                 data: Arc::new(offline_data),
             },
         );
+        store
+    }
 
+    #[test]
+    fn fuzzy_matches_abbreviated_names() {
+        let s1 = fuzzy_match_score("lapkeu", "Laporan_Keuangan_2026.xlsx");
+        assert!(s1.is_some());
+        let s2 = fuzzy_match_score("xyz999", "Laporan_Keuangan_2026.xlsx");
+        assert!(s2.is_none());
+    }
+
+    #[test]
+    fn ascii_icase_substring_works() {
+        assert!(contains_ascii_icase("C:\\Users\\Downloads\\Tugas_Akhir.PDF", "tugas"));
+        assert!(!contains_ascii_icase("C:\\Users\\Downloads\\Foto.png", "tugas"));
+    }
+
+    #[test]
+    fn search_respects_offline_toggle_and_filters() {
+        let store = sample_store();
         let empty_pins = HashSet::new();
         let res_all = execute_search(
             &store,
             &SearchOptions {
                 raw_query: "laporan ext:pdf",
+                view_mode: ViewMode::Search,
                 chip_category: FileCategory::All,
                 selected_drive: None,
                 include_offline: true,
@@ -461,13 +633,14 @@ mod tests {
                 sort_asc: false,
             },
         );
-        assert_eq!(res_all.total_matched, 2);
-        assert_eq!(res_all.items[0].name, "Laporan_Arsip.pdf"); // Largest first
+        assert_eq!(res_all.total_matched, 3);
+        assert_eq!(res_all.items[0].name, "Laporan_Arsip.pdf");
 
         let res_online_only = execute_search(
             &store,
             &SearchOptions {
                 raw_query: "laporan ext:pdf",
+                view_mode: ViewMode::Search,
                 chip_category: FileCategory::All,
                 selected_drive: None,
                 include_offline: false,
@@ -480,5 +653,49 @@ mod tests {
         );
         assert_eq!(res_online_only.total_matched, 1);
         assert_eq!(res_online_only.items[0].name, "Laporan_2026.pdf");
+    }
+
+    #[test]
+    fn largest_and_duplicate_modes_work_accurately() {
+        let store = sample_store();
+        let empty_pins = HashSet::new();
+
+        let largest = execute_search(
+            &store,
+            &SearchOptions {
+                raw_query: "",
+                view_mode: ViewMode::LargestFiles,
+                chip_category: FileCategory::All,
+                selected_drive: None,
+                include_offline: true,
+                fuzzy_enabled: true,
+                pinned_only: false,
+                pinned_set: &empty_pins,
+                sort_field: SortField::Name,
+                sort_asc: true,
+            },
+        );
+        assert_eq!(largest.items[0].name, "Laporan_Arsip.pdf");
+        assert_eq!(largest.items[0].size, 20_000_000);
+
+        let dups = execute_search(
+            &store,
+            &SearchOptions {
+                raw_query: "",
+                view_mode: ViewMode::Duplicates,
+                chip_category: FileCategory::All,
+                selected_drive: None,
+                include_offline: true,
+                fuzzy_enabled: true,
+                pinned_only: false,
+                pinned_set: &empty_pins,
+                sort_field: SortField::Name,
+                sort_asc: true,
+            },
+        );
+        assert_eq!(dups.duplicate_groups, 1);
+        assert_eq!(dups.total_matched, 2);
+        assert_eq!(dups.reclaimable_bytes, 5_000_000);
+        assert_eq!(dups.items[0].dup_group_count, 2);
     }
 }

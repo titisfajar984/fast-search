@@ -1,10 +1,12 @@
 pub mod icons;
 pub mod theme;
 
+use crate::file_ops::{export_results_csv, export_results_txt, move_to_recycle_bin, rename_entry};
 use crate::indexer::{cache, start_background_indexer, IndexCommand, IndexStore};
+use crate::media::format_media_time;
 use crate::model::{
     format_bytes, format_timestamp, trim_process_memory, AppConfig, DisplayEntry, DriveInfo,
-    FileCategory, IndexMethod, SortField,
+    FileCategory, IndexMethod, SortField, ViewMode,
 };
 use crate::preview::{PreviewContent, PreviewController};
 use crate::search::{execute_search, SearchOptions};
@@ -18,7 +20,7 @@ use std::collections::HashSet;
 use std::process::Command;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const MAX_RECENT_SEARCHES: usize = 8;
 
@@ -29,6 +31,7 @@ pub struct FastSearchApp {
     pinned_set: HashSet<String>,
 
     query: String,
+    view_mode: ViewMode,
     chip_category: FileCategory,
     pinned_only: bool,
     selected_drive: Option<char>,
@@ -37,6 +40,8 @@ pub struct FastSearchApp {
 
     results: Vec<DisplayEntry>,
     total_matched: usize,
+    reclaimable_bytes: u64,
+    duplicate_groups: usize,
     last_search_ms: f64,
     content_search_active: bool,
     last_revision: u64,
@@ -44,6 +49,7 @@ pub struct FastSearchApp {
     selected_idx: Option<usize>,
 
     preview: PreviewController,
+    last_pdf_scroll: Instant,
     logo_texture: Option<egui::TextureHandle>,
     sys: SystemIntegration,
     window_visible: bool,
@@ -51,7 +57,13 @@ pub struct FastSearchApp {
     sidebar_collapsed: bool,
 
     settings_open: bool,
+    help_open: bool,
     new_exclude_input: String,
+
+    // Safe modals for Recycle Bin delete & F2 Rename
+    confirm_delete_path: Option<(String, String)>, // (path, name)
+    rename_dialog: Option<(String, String, Option<String>)>, // (old_path, edit_name, error)
+
     toast_msg: Option<(String, Instant)>,
     focus_search_next_frame: bool,
 }
@@ -82,6 +94,7 @@ impl FastSearchApp {
             config,
             pinned_set,
             query: String::new(),
+            view_mode: ViewMode::Search,
             chip_category: FileCategory::All,
             pinned_only: false,
             selected_drive: None,
@@ -89,19 +102,25 @@ impl FastSearchApp {
             sort_asc: true,
             results: Vec::new(),
             total_matched: 0,
+            reclaimable_bytes: 0,
+            duplicate_groups: 0,
             last_search_ms: 0.0,
             content_search_active: false,
             last_revision: 0,
             search_dirty: true,
             selected_idx: None,
             preview,
+            last_pdf_scroll: Instant::now(),
             logo_texture,
             sys,
             window_visible: true,
             force_exit: false,
             sidebar_collapsed: false,
             settings_open: false,
+            help_open: false,
             new_exclude_input: String::new(),
+            confirm_delete_path: None,
+            rename_dialog: None,
             toast_msg: None,
             focus_search_next_frame: true,
         }
@@ -111,6 +130,7 @@ impl FastSearchApp {
         let search_out = if let Ok(store) = self.store.read() {
             let opts = SearchOptions {
                 raw_query: &self.query,
+                view_mode: self.view_mode,
                 chip_category: self.chip_category,
                 selected_drive: self.selected_drive,
                 include_offline: self.config.show_offline_drives,
@@ -129,6 +149,8 @@ impl FastSearchApp {
         if let Some((out, rev)) = search_out {
             self.results = out.items;
             self.total_matched = out.total_matched;
+            self.reclaimable_bytes = out.reclaimable_bytes;
+            self.duplicate_groups = out.duplicate_groups;
             self.last_search_ms = out.elapsed_ms;
             self.content_search_active = out.content_search_active;
             self.last_revision = rev;
@@ -136,6 +158,7 @@ impl FastSearchApp {
 
             if self.results.is_empty() {
                 self.selected_idx = None;
+                self.preview.release_memory();
             } else if self.selected_idx.is_none_or(|i| i >= self.results.len()) {
                 self.selected_idx = Some(0);
             }
@@ -193,7 +216,6 @@ impl FastSearchApp {
             return;
         }
         self.record_recent_search();
-        // Use official Windows ShellExecuteW instead of spawning cmd.exe (cleaner & avoids AV heuristics)
         #[cfg(windows)]
         {
             use windows::core::PCWSTR;
@@ -229,11 +251,51 @@ impl FastSearchApp {
         let _ = Command::new("explorer.exe").arg(arg).spawn();
     }
 
-    fn copy_path(&mut self, path: &str) {
+    fn copy_text(&mut self, text: &str, toast: &str) {
         if let Ok(mut cb) = arboard::Clipboard::new() {
-            if cb.set_text(path.to_string()).is_ok() {
-                self.set_toast("Path disalin ke clipboard");
+            if cb.set_text(text.to_string()).is_ok() {
+                self.set_toast(toast);
             }
+        }
+    }
+
+    fn start_rename(&mut self, path: &str, current_name: &str, is_online: bool) {
+        if !is_online {
+            self.set_toast("Drive sedang offline — tidak dapat mengubah nama.");
+            return;
+        }
+        self.rename_dialog = Some((path.to_string(), current_name.to_string(), None));
+    }
+
+    fn start_delete(&mut self, path: &str, name: &str, is_online: bool) {
+        if !is_online {
+            self.set_toast("Drive sedang offline — tidak dapat menghapus file.");
+            return;
+        }
+        self.confirm_delete_path = Some((path.to_string(), name.to_string()));
+    }
+
+    fn execute_export(&mut self, as_csv: bool) {
+        if self.results.is_empty() {
+            self.set_toast("Tidak ada hasil untuk di-export.");
+            return;
+        }
+        let res = if as_csv {
+            export_results_csv(&self.results)
+        } else {
+            export_results_txt(&self.results)
+        };
+        match res {
+            Ok(out_path) => {
+                let p_str = out_path.to_string_lossy().into_owned();
+                let fname = out_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p_str.clone());
+                self.set_toast(format!("Berhasil export: {}", fname));
+                self.reveal_in_explorer(&p_str, true);
+            }
+            Err(e) => self.set_toast(e),
         }
     }
 
@@ -287,7 +349,6 @@ impl FastSearchApp {
     }
 
     fn handle_system_events(&mut self, ctx: &egui::Context) {
-        // Sync window_visible with OS focus so restoring via taskbar or 2nd instance never black-screens.
         if ctx.input(|i| i.viewport().focused == Some(true)) {
             self.window_visible = true;
         }
@@ -327,9 +388,18 @@ impl FastSearchApp {
         if ctx.input(|i| i.modifiers.ctrl && (i.key_pressed(Key::L) || i.key_pressed(Key::F))) {
             self.focus_search_next_frame = true;
         }
-        if self.settings_open {
+
+        let modal_open = self.settings_open
+            || self.help_open
+            || self.confirm_delete_path.is_some()
+            || self.rename_dialog.is_some();
+
+        if modal_open {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.settings_open = false;
+                self.help_open = false;
+                self.confirm_delete_path = None;
+                self.rename_dialog = None;
             }
             return;
         }
@@ -349,6 +419,10 @@ impl FastSearchApp {
                 };
                 self.selected_idx = Some(prev);
                 self.trigger_preview_for_selection();
+            } else if ctx.input(|i| i.key_pressed(Key::F2)) {
+                if let Some(item) = self.selected_idx.and_then(|i| self.results.get(i)).cloned() {
+                    self.start_rename(&item.path, &item.name, item.is_online);
+                }
             } else if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter)) {
                 if let Some(item) = self.selected_idx.and_then(|i| self.results.get(i)) {
                     let p = item.path.clone();
@@ -365,7 +439,7 @@ impl FastSearchApp {
             {
                 if let Some(item) = self.selected_idx.and_then(|i| self.results.get(i)) {
                     let p = item.path.clone();
-                    self.copy_path(&p);
+                    self.copy_text(&p, "Path disalin ke clipboard");
                 }
             }
         }
@@ -373,14 +447,12 @@ impl FastSearchApp {
 }
 
 impl eframe::App for FastSearchApp {
-    /// Always clear OpenGL framebuffer to the light canvas (#F4F5F7) — prevents black screen/flash.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         Palette::CANVAS.to_normalized_gamma_f32()
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_system_events(ctx);
-
         self.handle_shortcuts(ctx);
         self.preview.poll(ctx);
 
@@ -399,13 +471,13 @@ impl eframe::App for FastSearchApp {
         }
 
         if let Some((_, ts)) = &self.toast_msg {
-            if ts.elapsed().as_secs() >= 3 {
+            if ts.elapsed().as_secs() >= 4 {
                 self.toast_msg = None;
             }
         }
 
-        // 1. LEFT SIDEBAR (Clean white navigation panel with collapse toggle — matching reference!)
-        let side_w = if self.sidebar_collapsed { 64.0 } else { 222.0 };
+        // 1. LEFT SIDEBAR
+        let side_w = if self.sidebar_collapsed { 64.0 } else { 224.0 };
         egui::SidePanel::left("left_sidebar")
             .resizable(false)
             .exact_width(side_w)
@@ -419,13 +491,13 @@ impl eframe::App for FastSearchApp {
                 self.render_sidebar(ui, &drives);
             });
 
-        // 2. RIGHT SIDE PREVIEW PANE (Floating white Bento card inside #F4F5F7 canvas)
+        // 2. RIGHT SIDE PREVIEW PANE
         if self.config.preview_open {
             egui::SidePanel::right("preview_pane")
                 .resizable(true)
-                .default_width(350.0)
-                .min_width(270.0)
-                .max_width(580.0)
+                .default_width(370.0)
+                .min_width(280.0)
+                .max_width(600.0)
                 .frame(
                     Frame::none()
                         .fill(Palette::CANVAS)
@@ -443,7 +515,7 @@ impl eframe::App for FastSearchApp {
                 });
         }
 
-        // 3. MAIN CENTRAL CANVAS (#F4F5F7): Top Search Bar + Bento Overview Strip + Results Card
+        // 3. CENTRAL CANVAS
         egui::CentralPanel::default()
             .frame(
                 Frame::none()
@@ -451,15 +523,10 @@ impl eframe::App for FastSearchApp {
                     .inner_margin(Margin::same(14.0)),
             )
             .show(ctx, |ui| {
-                // Row A: Clean Top Utility Bar (Quick Search pill + Action buttons)
                 self.render_top_bar(ui);
                 ui.add_space(12.0);
-
-                // Row B: Compact Bento Metric & Storage Card (mirrors reference's clean metric + lime bar!)
                 self.render_overview_strip(ui, &drives, total_files);
                 ui.add_space(12.0);
-
-                // Row C: Main Floating White Results Card
                 card_frame()
                     .inner_margin(Margin::same(0.0))
                     .show(ui, |ui| {
@@ -467,9 +534,18 @@ impl eframe::App for FastSearchApp {
                     });
             });
 
-        // 4. SETTINGS MODAL
+        // 4. MODALS
         if self.settings_open {
             self.render_settings_window(ctx);
+        }
+        if self.help_open {
+            self.render_help_window(ctx);
+        }
+        if self.confirm_delete_path.is_some() {
+            self.render_delete_confirm_window(ctx);
+        }
+        if self.rename_dialog.is_some() {
+            self.render_rename_window(ctx);
         }
     }
 }
@@ -484,7 +560,6 @@ fn card_frame() -> Frame {
 
 impl FastSearchApp {
     fn render_sidebar(&mut self, ui: &mut egui::Ui, drives: &[DriveInfo]) {
-        // Brand header
         ui.horizontal(|ui| {
             if let Some(ref tex) = self.logo_texture {
                 ui.add(
@@ -500,12 +575,16 @@ impl FastSearchApp {
                         .size(16.0)
                         .color(Palette::INK),
                 );
+                ui.label(
+                    RichText::new("v1.0")
+                        .size(10.5)
+                        .color(Palette::INK_MUTED),
+                );
             }
         });
 
-        ui.add_space(14.0);
+        ui.add_space(12.0);
 
-        // Category navigation items
         let categories = [
             FileCategory::All,
             FileCategory::Document,
@@ -518,15 +597,16 @@ impl FastSearchApp {
         ];
 
         for cat in categories {
-            let active = !self.pinned_only && self.chip_category == cat;
+            let active =
+                self.view_mode == ViewMode::Search && !self.pinned_only && self.chip_category == cat;
             if self.sidebar_nav_item(ui, cat, cat.label(), active, None) {
+                self.view_mode = ViewMode::Search;
                 self.pinned_only = false;
                 self.chip_category = cat;
                 self.search_dirty = true;
             }
         }
 
-        // Pinned / Favorit nav item with dark pill count badge (like `History [19]` in reference!)
         let pin_badge = if self.pinned_set.is_empty() {
             None
         } else {
@@ -536,22 +616,67 @@ impl FastSearchApp {
             ui,
             FileCategory::Other,
             "Pin / Favorit",
-            self.pinned_only,
+            self.view_mode == ViewMode::Search && self.pinned_only,
             pin_badge,
         ) {
+            self.view_mode = ViewMode::Search;
             self.pinned_only = !self.pinned_only;
             self.search_dirty = true;
         }
 
+        // Stage 5 — PEMBERSIH / ALAT Section
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
         if !self.sidebar_collapsed {
-            ui.add_space(12.0);
-            ui.separator();
+            ui.label(
+                RichText::new("PEMBERSIH")
+                    .size(10.0)
+                    .strong()
+                    .color(Palette::INK_MUTED),
+            );
+            ui.add_space(2.0);
+        }
+
+        if self.sidebar_tool_item(
+            ui,
+            "File Terbesar",
+            self.view_mode == ViewMode::LargestFiles,
+            true,
+        ) {
+            if self.view_mode == ViewMode::LargestFiles {
+                self.view_mode = ViewMode::Search;
+            } else {
+                self.view_mode = ViewMode::LargestFiles;
+                self.pinned_only = false;
+            }
+            self.search_dirty = true;
+        }
+
+        if self.sidebar_tool_item(
+            ui,
+            "Cari Duplikat",
+            self.view_mode == ViewMode::Duplicates,
+            false,
+        ) {
+            if self.view_mode == ViewMode::Duplicates {
+                self.view_mode = ViewMode::Search;
+            } else {
+                self.view_mode = ViewMode::Duplicates;
+                self.pinned_only = false;
+            }
+            self.search_dirty = true;
+        }
+
+        if !self.sidebar_collapsed {
             ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
 
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("DRIVES")
-                        .size(10.5)
+                        .size(10.0)
                         .strong()
                         .color(Palette::INK_MUTED),
                 );
@@ -574,9 +699,9 @@ impl FastSearchApp {
                     }
                 });
             });
-            ui.add_space(4.0);
+            ui.add_space(3.0);
 
-            let max_drive_h = (ui.available_height() - 150.0).max(70.0);
+            let max_drive_h = (ui.available_height() - 125.0).max(56.0);
             egui::ScrollArea::vertical()
                 .id_salt("sidebar_drives")
                 .max_height(max_drive_h)
@@ -590,7 +715,6 @@ impl FastSearchApp {
                 });
         }
 
-        // Bottom Engine Card + Collapse button (mirrors reference's bottom card + `<< Collapse sidebar`)
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
             let collapse_lbl = if self.sidebar_collapsed {
                 ">>"
@@ -599,16 +723,17 @@ impl FastSearchApp {
             };
             if ui
                 .add(
-                    Button::new(RichText::new(collapse_lbl).size(12.0).color(Palette::INK_SECONDARY))
+                    Button::new(RichText::new(collapse_lbl).size(11.8).color(Palette::INK_SECONDARY))
                         .frame(false),
                 )
+                .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
                 self.sidebar_collapsed = !self.sidebar_collapsed;
             }
 
             if !self.sidebar_collapsed {
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 let mft_active = drives
                     .iter()
                     .any(|d| d.is_online && d.method == IndexMethod::NtfsMft);
@@ -624,30 +749,30 @@ impl FastSearchApp {
                             ui.label(
                                 RichText::new("Pencarian Cepat Aktif")
                                     .strong()
-                                    .size(12.5)
+                                    .size(12.0)
                                     .color(Palette::INK),
                             );
                             ui.label(
                                 RichText::new(if mft_active {
-                                    "Otomatis memantau semua drive secara real-time."
+                                    "Otomatis memantau semua drive real-time."
                                 } else {
-                                    "Otomatis memindai drive internal & eksternal."
+                                    "Pantau file baru otomatis • Hemat RAM."
                                 })
-                                .size(11.0)
+                                .size(10.8)
                                 .color(Palette::INK_SECONDARY),
                             );
                             ui.add_space(6.0);
                             let cta = Button::new(
                                 RichText::new("Rescan Semua")
-                                    .size(12.0)
+                                    .size(11.8)
                                     .strong()
                                     .color(Palette::SURFACE),
                             )
                             .fill(Palette::INK)
                             .stroke(Stroke::NONE)
                             .rounding(Rounding::same(8.0))
-                            .min_size(vec2(ui.available_width(), 30.0));
-                            if ui.add(cta).clicked() {
+                            .min_size(vec2(ui.available_width(), 28.0));
+                            if ui.add(cta).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                                 let _ = self.cmd_tx.send(IndexCommand::RescanAll {
                                     excluded: self.config.excluded_folders.clone(),
                                 });
@@ -659,6 +784,70 @@ impl FastSearchApp {
         });
     }
 
+    fn sidebar_tool_item(&self, ui: &mut egui::Ui, label: &str, active: bool, is_largest: bool) -> bool {
+        let h = 32.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            let bg = if active {
+                Palette::LIME_SOFT
+            } else if resp.hovered() {
+                Palette::SURFACE_SUBTLE
+            } else {
+                Color32::TRANSPARENT
+            };
+            if bg != Color32::TRANSPARENT {
+                p.rect_filled(rect, Rounding::same(8.0), bg);
+            }
+            if active {
+                let bar = Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.top() + 7.0),
+                    vec2(3.0, rect.height() - 14.0),
+                );
+                p.rect_filled(bar, Rounding::same(2.0), Palette::LIME_DARK);
+            }
+
+            let icon_rect = Rect::from_center_size(
+                egui::pos2(rect.left() + 18.0, rect.center().y),
+                vec2(15.0, 15.0),
+            );
+            let icon_color = if active {
+                Palette::LIME_DARK
+            } else if is_largest {
+                Palette::ARCHIVE
+            } else {
+                Palette::VIDEO
+            };
+            if is_largest {
+                icons::paint_largest_icon(p, icon_rect, icon_color);
+            } else {
+                icons::paint_duplicate_icon(p, icon_rect, icon_color);
+            }
+
+            if !self.sidebar_collapsed {
+                p.text(
+                    egui::pos2(rect.left() + 34.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(12.8),
+                    if active {
+                        Palette::INK
+                    } else {
+                        Palette::INK_SECONDARY
+                    },
+                );
+            }
+        }
+
+        if self.sidebar_collapsed {
+            resp.on_hover_text(label).clicked()
+        } else {
+            resp.clicked()
+        }
+    }
+
     fn sidebar_nav_item(
         &self,
         ui: &mut egui::Ui,
@@ -667,7 +856,7 @@ impl FastSearchApp {
         active: bool,
         badge: Option<usize>,
     ) -> bool {
-        let h = 34.0;
+        let h = 31.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 
@@ -691,7 +880,6 @@ impl FastSearchApp {
                 p.rect_filled(bar, Rounding::same(2.0), Palette::INK);
             }
 
-            // Paint category icon directly (no child widgets stealing clicks or showing I-beam!)
             let icon_rect = Rect::from_center_size(
                 egui::pos2(rect.left() + 18.0, rect.center().y),
                 vec2(15.0, 15.0),
@@ -708,7 +896,7 @@ impl FastSearchApp {
                     egui::pos2(rect.left() + 34.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     label,
-                    egui::FontId::proportional(13.0),
+                    egui::FontId::proportional(12.8),
                     text_color,
                 );
 
@@ -717,7 +905,7 @@ impl FastSearchApp {
                     let badge_w = (count_str.len() as f32 * 7.0 + 12.0).max(22.0);
                     let badge_rect = Rect::from_center_size(
                         egui::pos2(rect.right() - badge_w * 0.5 - 8.0, rect.center().y),
-                        vec2(badge_w, 18.0),
+                        vec2(badge_w, 17.0),
                     );
                     p.rect_filled(badge_rect, Rounding::same(9.0), Palette::INK);
                     p.text(
@@ -740,7 +928,7 @@ impl FastSearchApp {
 
     fn draw_sidebar_drive_item(&mut self, ui: &mut egui::Ui, d: &DriveInfo) {
         let active = self.selected_drive == Some(d.letter);
-        let h = if d.total_bytes > 0 { 44.0 } else { 32.0 };
+        let h = if d.total_bytes > 0 { 42.0 } else { 30.0 };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
 
@@ -760,7 +948,7 @@ impl FastSearchApp {
             };
             p.rect(rect, Rounding::same(9.0), fill, stroke);
 
-            let top_y = rect.top() + 14.0;
+            let top_y = rect.top() + 13.0;
             let dot_color = if d.is_scanning {
                 Palette::AMBER
             } else if !d.is_online {
@@ -787,13 +975,13 @@ impl FastSearchApp {
 
             let title_clip = Rect::from_min_max(
                 egui::pos2(rect.left() + 24.0, rect.top()),
-                egui::pos2(rect.right() - 56.0, rect.top() + 26.0),
+                egui::pos2(rect.right() - 56.0, rect.top() + 25.0),
             );
             p.with_clip_rect(title_clip).text(
                 egui::pos2(rect.left() + 24.0, top_y),
                 egui::Align2::LEFT_CENTER,
                 title,
-                egui::FontId::proportional(12.0),
+                egui::FontId::proportional(11.8),
                 if d.is_online {
                     Palette::INK
                 } else {
@@ -811,13 +999,13 @@ impl FastSearchApp {
 
             if d.total_bytes > 0 {
                 let bar_rect = Rect::from_min_max(
-                    egui::pos2(rect.left() + 10.0, rect.bottom() - 12.0),
-                    egui::pos2(rect.right() - 10.0, rect.bottom() - 7.5),
+                    egui::pos2(rect.left() + 10.0, rect.bottom() - 11.0),
+                    egui::pos2(rect.right() - 10.0, rect.bottom() - 7.0),
                 );
                 let used = (d.total_bytes.saturating_sub(d.free_bytes) as f32
                     / d.total_bytes as f32)
                     .clamp(0.0, 1.0);
-                p.rect_filled(bar_rect, Rounding::same(2.2), Palette::PILL_BG);
+                p.rect_filled(bar_rect, Rounding::same(2.0), Palette::PILL_BG);
                 if used > 0.01 {
                     let fill_c = if used > 0.90 {
                         Palette::AMBER
@@ -825,8 +1013,11 @@ impl FastSearchApp {
                         Palette::LIME
                     };
                     p.rect_filled(
-                        Rect::from_min_size(bar_rect.min, vec2(bar_rect.width() * used, bar_rect.height())),
-                        Rounding::same(2.2),
+                        Rect::from_min_size(
+                            bar_rect.min,
+                            vec2(bar_rect.width() * used, bar_rect.height()),
+                        ),
+                        Rounding::same(2.0),
                         fill_c,
                     );
                 }
@@ -836,7 +1027,11 @@ impl FastSearchApp {
         let tip = format!(
             "{}\nStatus: {}\nFile: {}\nKapasitas bebas: {} / {}",
             d.display_name(),
-            if d.is_online { "Online" } else { "Offline (tersimpan di cache)" },
+            if d.is_online {
+                "Online"
+            } else {
+                "Offline (tersimpan di cache)"
+            },
             format_count(d.file_count),
             format_bytes(d.free_bytes),
             format_bytes(d.total_bytes),
@@ -855,8 +1050,7 @@ impl FastSearchApp {
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            // Crisp white Quick Search pill (like reference top-left search box!)
-            let search_w = (ui.available_width() - 250.0).max(220.0);
+            let search_w = (ui.available_width() - 340.0).max(190.0);
             Frame::none()
                 .fill(Palette::SURFACE)
                 .stroke(Stroke::new(1.0_f32, Palette::BORDER))
@@ -893,6 +1087,7 @@ impl FastSearchApp {
                                     )
                                     .frame(false),
                                 )
+                                .on_hover_cursor(CursorIcon::PointingHand)
                                 .on_hover_text("Bersihkan pencarian")
                                 .clicked()
                         {
@@ -903,7 +1098,7 @@ impl FastSearchApp {
                 });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // Settings pill button
+                // Settings
                 if ui
                     .add(
                         Button::new(RichText::new("Pengaturan").size(12.0).color(Palette::INK))
@@ -912,12 +1107,29 @@ impl FastSearchApp {
                             .rounding(Rounding::same(10.0))
                             .min_size(vec2(0.0, 34.0)),
                     )
+                    .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
                 {
                     self.settings_open = true;
                 }
 
-                // Preview toggle pill button
+                // Help (?)
+                if ui
+                    .add(
+                        Button::new(RichText::new("?").size(12.5).strong().color(Palette::INK))
+                            .fill(Palette::SURFACE)
+                            .stroke(Stroke::new(1.0_f32, Palette::BORDER))
+                            .rounding(Rounding::same(10.0))
+                            .min_size(vec2(32.0, 34.0)),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text("Panduan & Shortcut")
+                    .clicked()
+                {
+                    self.help_open = true;
+                }
+
+                // Preview toggle
                 let preview_btn = if self.config.preview_open {
                     Button::new(
                         RichText::new("Preview")
@@ -936,7 +1148,11 @@ impl FastSearchApp {
                         .rounding(Rounding::same(10.0))
                         .min_size(vec2(0.0, 34.0))
                 };
-                if ui.add(preview_btn).clicked() {
+                if ui
+                    .add(preview_btn)
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
                     self.config.preview_open = !self.config.preview_open;
                     cache::save_config(&self.config);
                     if self.config.preview_open {
@@ -946,20 +1162,26 @@ impl FastSearchApp {
                     }
                 }
 
-                if self.sys.hotkey_registered {
-                    Frame::none()
-                        .fill(Palette::SURFACE)
-                        .stroke(Stroke::new(1.0_f32, Palette::BORDER))
-                        .rounding(Rounding::same(8.0))
-                        .inner_margin(Margin::symmetric(8.0, 6.0))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Alt+Space")
-                                    .size(11.0)
-                                    .strong()
-                                    .color(Palette::INK_SECONDARY),
-                            );
-                        });
+                // Stage 5 — Export dropdown menu (CSV / TXT)
+                let mut do_csv = false;
+                let mut do_txt = false;
+                ui.menu_button(
+                    RichText::new("Export").size(12.0).color(Palette::INK),
+                    |ui| {
+                        if ui.button("Export ke CSV (Excel)").clicked() {
+                            do_csv = true;
+                            ui.close_menu();
+                        }
+                        if ui.button("Export ke TXT (Daftar Teks)").clicked() {
+                            do_txt = true;
+                            ui.close_menu();
+                        }
+                    },
+                );
+                if do_csv {
+                    self.execute_export(true);
+                } else if do_txt {
+                    self.execute_export(false);
                 }
             });
         });
@@ -971,13 +1193,12 @@ impl FastSearchApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    // Left: Big crisp metric (mirrors reference's "$12,450" bold typographic hierarchy!)
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format_count(self.total_matched))
                                     .strong()
-                                    .size(22.0)
+                                    .size(21.0)
                                     .color(Palette::INK),
                             );
                             Frame::none()
@@ -992,30 +1213,74 @@ impl FastSearchApp {
                                             .color(Palette::LIME_DARK),
                                     );
                                 });
-                            if self.content_search_active {
-                                Frame::none()
-                                    .fill(Palette::AMBER_SOFT)
-                                    .rounding(Rounding::same(6.0))
-                                    .inner_margin(Margin::symmetric(6.0, 2.0))
-                                    .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new("Content Search")
+
+                            match self.view_mode {
+                                ViewMode::LargestFiles => {
+                                    Frame::none()
+                                        .fill(Palette::AMBER_SOFT)
+                                        .rounding(Rounding::same(6.0))
+                                        .inner_margin(Margin::symmetric(6.0, 2.0))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new("Mode File Terbesar")
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(Palette::AMBER_TEXT),
+                                            );
+                                        });
+                                }
+                                ViewMode::Duplicates => {
+                                    Frame::none()
+                                        .fill(Palette::AMBER_SOFT)
+                                        .rounding(Rounding::same(6.0))
+                                        .inner_margin(Margin::symmetric(6.0, 2.0))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} grup duplikat • Potensi hemat {}",
+                                                    format_count(self.duplicate_groups),
+                                                    format_bytes(self.reclaimable_bytes)
+                                                ))
                                                 .size(11.0)
                                                 .strong()
                                                 .color(Palette::AMBER_TEXT),
-                                        );
-                                    });
+                                            );
+                                        });
+                                }
+                                ViewMode::Search if self.content_search_active => {
+                                    Frame::none()
+                                        .fill(Palette::AMBER_SOFT)
+                                        .rounding(Rounding::same(6.0))
+                                        .inner_margin(Margin::symmetric(6.0, 2.0))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                RichText::new("Pencarian Isi File")
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(Palette::AMBER_TEXT),
+                                            );
+                                        });
+                                }
+                                _ => {}
                             }
                         });
-                        ui.label(
-                            RichText::new(format!(
+
+                        let subtitle = match self.view_mode {
+                            ViewMode::LargestFiles => format!(
+                                "Diurutkan dari file terbesar • total {} file di {} drive",
+                                format_count(total_files),
+                                drives.len()
+                            ),
+                            ViewMode::Duplicates => {
+                                "File dengan nama & ukuran sama persis (klik kanan -> Hapus ke Recycle Bin untuk bersih-bersih)".to_string()
+                            }
+                            ViewMode::Search => format!(
                                 "Ditemukan dari {} file di {} drive",
                                 format_count(total_files),
                                 drives.len()
-                            ))
-                            .size(11.5)
-                            .color(Palette::INK_SECONDARY),
-                        );
+                            ),
+                        };
+                        ui.label(RichText::new(subtitle).size(11.3).color(Palette::INK_SECONDARY));
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1046,6 +1311,15 @@ impl FastSearchApp {
                                             .color(Palette::LIME_DARK),
                                     );
                                 });
+                        } else if self.view_mode != ViewMode::Search {
+                            if ui
+                                .button("Kembali ke Pencarian")
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.view_mode = ViewMode::Search;
+                                self.search_dirty = true;
+                            }
                         } else if self.query.is_empty() && !self.config.recent_searches.is_empty() {
                             let mut picked: Option<String> = None;
                             for recent in self.config.recent_searches.iter().take(4) {
@@ -1057,7 +1331,11 @@ impl FastSearchApp {
                                 .fill(Palette::PILL_BG)
                                 .stroke(Stroke::NONE)
                                 .rounding(Rounding::same(6.0));
-                                if ui.add(btn).clicked() {
+                                if ui
+                                    .add(btn)
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
                                     picked = Some(recent.clone());
                                 }
                             }
@@ -1079,11 +1357,10 @@ impl FastSearchApp {
     fn render_results_card(&mut self, ui: &mut egui::Ui) {
         let total_w = ui.available_width();
         let col_size_w = 88.0;
-        let col_mod_w = 128.0;
+        let col_mod_w = 126.0;
         let col_name_w = (total_w * 0.35).clamp(170.0, 350.0);
         let col_path_w = (total_w - col_name_w - col_size_w - col_mod_w - 36.0).max(110.0);
 
-        // Clean card header with pixel-aligned sortable columns
         Frame::none()
             .fill(Palette::SURFACE_SUBTLE)
             .inner_margin(Margin::symmetric(14.0, 9.0))
@@ -1104,7 +1381,6 @@ impl FastSearchApp {
                 });
             });
 
-        // Subtle divider
         let (div_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter()
             .rect_filled(div_rect, Rounding::ZERO, Palette::BORDER);
@@ -1112,7 +1388,9 @@ impl FastSearchApp {
         if self.results.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(
-                    RichText::new(if self.pinned_only {
+                    RichText::new(if self.view_mode == ViewMode::Duplicates {
+                        "Mantap! Tidak ditemukan file duplikat yang cocok dengan filter ini."
+                    } else if self.pinned_only {
                         "Belum ada file yang di-Pin. Klik kanan hasil lalu pilih 'Pin / Favorit'."
                     } else if self.query.is_empty() {
                         "Memindai drive... hasil akan muncul otomatis."
@@ -1134,7 +1412,8 @@ impl FastSearchApp {
         let mut ctx_reveal: Option<(String, bool)> = None;
         let mut ctx_copy: Option<String> = None;
         let mut ctx_pin: Option<String> = None;
-
+        let mut ctx_rename: Option<(String, String, bool)> = None;
+        let mut ctx_delete: Option<(String, String, bool)> = None;
         let mut lazy_meta_updates: Vec<(usize, u64, i64)> = Vec::new();
 
         egui::ScrollArea::vertical()
@@ -1146,7 +1425,6 @@ impl FastSearchApp {
 
                 for idx in row_range {
                     let item = &self.results[idx];
-                    // Lazy-populate Size & Modified for the ~25 visible rows when indexed via NTFS MFT!
                     if item.is_online && item.modified_secs == 0 {
                         if let Ok(m) = std::fs::metadata(&item.path) {
                             let sz = if item.is_dir { 0 } else { m.len() };
@@ -1219,12 +1497,29 @@ impl FastSearchApp {
                             p.circle_filled(egui::pos2(text_x + 3.0, cy), 3.0_f32, Palette::AMBER);
                             text_x += 11.0;
                         }
+                        if item.dup_group_count >= 2 {
+                            let tag = format!("{}x", item.dup_group_count);
+                            let bw = (tag.len() as f32 * 6.5 + 8.0).max(22.0);
+                            let br = Rect::from_min_size(
+                                egui::pos2(text_x, cy - 7.5),
+                                vec2(bw, 15.0),
+                            );
+                            p.rect_filled(br, Rounding::same(4.0), Palette::AMBER_SOFT);
+                            p.text(
+                                br.center(),
+                                egui::Align2::CENTER_CENTER,
+                                tag,
+                                font_badge.clone(),
+                                Palette::AMBER_TEXT,
+                            );
+                            text_x += bw + 5.0;
+                        }
+
                         let name_clip = Rect::from_min_max(
                             egui::pos2(text_x, rect.top()),
                             egui::pos2(x0 + col_name_w - 8.0, rect.bottom()),
                         );
-                        let name_painter = p.with_clip_rect(name_clip);
-                        name_painter.text(
+                        p.with_clip_rect(name_clip).text(
                             egui::pos2(text_x, cy),
                             egui::Align2::LEFT_CENTER,
                             &item.name,
@@ -1319,6 +1614,22 @@ impl FastSearchApp {
                             ctx_pin = Some(item.path.clone());
                             ui.close_menu();
                         }
+                        if ui.button("Ubah Nama  (F2)").clicked() {
+                            ctx_rename =
+                                Some((item.path.clone(), item.name.clone(), item.is_online));
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui
+                            .button(
+                                RichText::new("Hapus ke Recycle Bin").color(Palette::DESTRUCTIVE),
+                            )
+                            .clicked()
+                        {
+                            ctx_delete =
+                                Some((item.path.clone(), item.name.clone(), item.is_online));
+                            ui.close_menu();
+                        }
                     });
                 }
             });
@@ -1349,10 +1660,16 @@ impl FastSearchApp {
             self.reveal_in_explorer(&p, online);
         }
         if let Some(p) = ctx_copy {
-            self.copy_path(&p);
+            self.copy_text(&p, "Path disalin ke clipboard");
         }
         if let Some(p) = ctx_pin {
             self.toggle_pin(&p);
+        }
+        if let Some((p, name, online)) = ctx_rename {
+            self.start_rename(&p, &name, online);
+        }
+        if let Some((p, name, online)) = ctx_delete {
+            self.start_delete(&p, &name, online);
         }
     }
 
@@ -1379,9 +1696,15 @@ impl FastSearchApp {
                 Palette::INK_SECONDARY
             };
             let (pos, anchor) = if align == Align::RIGHT {
-                (egui::pos2(rect.right() - 4.0, rect.center().y), egui::Align2::RIGHT_CENTER)
+                (
+                    egui::pos2(rect.right() - 4.0, rect.center().y),
+                    egui::Align2::RIGHT_CENTER,
+                )
             } else {
-                (egui::pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER)
+                (
+                    egui::pos2(rect.left(), rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                )
             };
             ui.painter()
                 .text(pos, anchor, text, egui::FontId::proportional(11.8), color);
@@ -1422,7 +1745,7 @@ impl FastSearchApp {
             ui.add(
                 egui::Label::new(
                     RichText::new(&selected.name)
-                        .size(14.5)
+                        .size(14.0)
                         .strong()
                         .color(Palette::INK),
                 )
@@ -1431,6 +1754,7 @@ impl FastSearchApp {
         });
         ui.add_space(8.0);
 
+        // Quick Actions Row
         ui.horizontal_wrapped(|ui| {
             let open_btn = Button::new(RichText::new("Buka").color(Palette::SURFACE).strong())
                 .fill(if selected.is_online {
@@ -1440,17 +1764,26 @@ impl FastSearchApp {
                 })
                 .stroke(Stroke::NONE)
                 .rounding(Rounding::same(8.0));
-            if ui.add_enabled(selected.is_online, open_btn).clicked() {
+            if ui
+                .add_enabled(selected.is_online, open_btn)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 self.open_file(&selected.path, selected.is_online);
             }
             if ui
                 .add_enabled(selected.is_online, Button::new("Folder"))
+                .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
                 self.reveal_in_explorer(&selected.path, selected.is_online);
             }
-            if ui.button("Copy").clicked() {
-                self.copy_path(&selected.path);
+            if ui
+                .button("Copy")
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.copy_text(&selected.path, "Path disalin ke clipboard");
             }
             let pin_btn = if is_pinned {
                 Button::new(RichText::new("Pinned").color(Palette::AMBER_TEXT).strong())
@@ -1459,14 +1792,39 @@ impl FastSearchApp {
             } else {
                 Button::new("Pin")
             };
-            if ui.add(pin_btn).clicked() {
+            if ui
+                .add(pin_btn)
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
                 self.toggle_pin(&selected.path);
+            }
+            if ui
+                .add_enabled(selected.is_online, Button::new("Rename"))
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.start_rename(&selected.path, &selected.name, selected.is_online);
+            }
+            if ui
+                .add_enabled(
+                    selected.is_online,
+                    Button::new(RichText::new("Hapus").color(Palette::DESTRUCTIVE)),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .clicked()
+            {
+                self.start_delete(&selected.path, &selected.name, selected.is_online);
             }
         });
 
         ui.add_space(10.0);
 
-        let preview_height = (ui.available_height() - 148.0).max(160.0);
+        let preview_height = (ui.available_height() - 148.0).max(180.0);
+        let mut next_pdf_page: Option<u32> = None;
+        let mut copy_snippet_text: Option<String> = None;
+        let mut open_child_path: Option<String> = None;
+
         Frame::none()
             .fill(Palette::SURFACE_SUBTLE)
             .stroke(Stroke::new(1.0_f32, Palette::BORDER))
@@ -1480,7 +1838,11 @@ impl FastSearchApp {
                 match self.preview.current.as_ref().map(|p| &p.content) {
                     Some(PreviewContent::Loading) | None => {
                         ui.centered_and_justified(|ui| {
-                            ui.spinner();
+                            ui.label(
+                                RichText::new("Memuat pratinjau...")
+                                    .size(12.0)
+                                    .color(Palette::INK_SECONDARY),
+                            );
                         });
                     }
                     Some(PreviewContent::Offline { drive_label }) => {
@@ -1495,7 +1857,7 @@ impl FastSearchApp {
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new(format!(
-                                    "File tersimpan di {}. Colokkan kembali drive eksternal untuk membuka atau melihat preview.",
+                                    "File tersimpan di {}. Colokkan kembali drive eksternal untuk membuka atau melihat pratinjau.",
                                     drive_label
                                 ))
                                 .color(Palette::INK_SECONDARY)
@@ -1503,6 +1865,247 @@ impl FastSearchApp {
                             );
                         });
                     }
+                    // LIVE VIDEO PLAYER inside Preview Pane!
+                    Some(PreviewContent::VideoPlayer) => {
+                        ui.vertical_centered(|ui| {
+                            let video_box_h = (preview_height - 74.0).max(110.0);
+                            if let Some(ref err) = self.preview.video.error {
+                                ui.add_space(24.0);
+                                ui.label(
+                                    RichText::new(err)
+                                        .size(12.0)
+                                        .color(Palette::INK_SECONDARY),
+                                );
+                            } else if let Some(ref tex) = self.preview.video.texture {
+                                let max_w = ui.available_width() - 4.0;
+                                let img_resp = ui
+                                    .add(
+                                        egui::Image::new(tex)
+                                            .max_size(vec2(max_w, video_box_h))
+                                            .rounding(Rounding::same(8.0))
+                                            .sense(Sense::click()),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text("Klik video untuk Play / Pause");
+                                if img_resp.clicked() {
+                                    self.preview.video.toggle_play();
+                                }
+                            } else {
+                                ui.add_space(36.0);
+                                ui.label(
+                                    RichText::new("Memuat frame video...")
+                                        .size(12.0)
+                                        .color(Palette::INK_SECONDARY),
+                                );
+                            }
+
+                            ui.add_space(8.0);
+
+                            // Scrubber slider
+                            let dur = self.preview.video.duration_secs.max(0.01);
+                            let mut ratio = (self.preview.video.pos_secs / dur).clamp(0.0, 1.0);
+                            ui.spacing_mut().slider_width = (ui.available_width() - 12.0).max(120.0);
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut ratio, 0.0..=1.0)
+                                        .show_value(false),
+                                )
+                                .changed()
+                            {
+                                self.preview.video.seek_ratio(ratio);
+                            }
+
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let play_lbl = if self.preview.video.is_playing {
+                                    "Pause"
+                                } else if self.preview.video.ended {
+                                    "Putar Ulang"
+                                } else {
+                                    "Play"
+                                };
+                                let play_btn = Button::new(
+                                    RichText::new(play_lbl)
+                                        .size(11.5)
+                                        .strong()
+                                        .color(Palette::SURFACE),
+                                )
+                                .fill(Palette::INK)
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(7.0));
+                                if ui
+                                    .add(play_btn)
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    self.preview.video.toggle_play();
+                                }
+
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} / {}",
+                                        format_media_time(self.preview.video.pos_secs),
+                                        format_media_time(self.preview.video.duration_secs)
+                                    ))
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(Palette::INK_SECONDARY),
+                                );
+
+                                if let Some((w, h)) = self.preview.video.resolution {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(format!("{}x{}", w, h))
+                                                .size(10.5)
+                                                .color(Palette::INK_MUTED),
+                                        );
+                                    });
+                                }
+                            });
+                        });
+                    }
+                    // LIVE AUDIO PLAYER inside Preview Pane!
+                    Some(PreviewContent::AudioPlayer) => {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(22.0);
+                            icons::draw_category_icon(ui, FileCategory::Audio, 42.0);
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(&selected.name)
+                                    .strong()
+                                    .size(13.0)
+                                    .color(Palette::INK),
+                            );
+                            ui.add_space(12.0);
+
+                            let dur = self.preview.audio.duration_secs.max(0.01);
+                            let mut ratio = (self.preview.audio.pos_secs / dur).clamp(0.0, 1.0);
+                            ui.spacing_mut().slider_width = (ui.available_width() - 24.0).max(120.0);
+                            if ui
+                                .add(
+                                    egui::Slider::new(&mut ratio, 0.0..=1.0)
+                                        .show_value(false),
+                                )
+                                .changed()
+                            {
+                                self.preview.audio.seek_ratio(ratio);
+                            }
+
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let play_lbl = if self.preview.audio.is_playing {
+                                    "Pause"
+                                } else {
+                                    "Play Audio"
+                                };
+                                let play_btn = Button::new(
+                                    RichText::new(play_lbl)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(Palette::SURFACE),
+                                )
+                                .fill(Palette::INK)
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(8.0));
+                                if ui
+                                    .add(play_btn)
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    self.preview.audio.toggle_play();
+                                }
+
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} / {}",
+                                        format_media_time(self.preview.audio.pos_secs),
+                                        format_media_time(self.preview.audio.duration_secs)
+                                    ))
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(Palette::INK_SECONDARY),
+                                );
+                            });
+                        });
+                    }
+                    // MULTI-PAGE PDF VIEWER (Prev / Next / Scroll wheel!)
+                    Some(PreviewContent::PdfPage {
+                        page_index,
+                        page_count,
+                        ..
+                    }) => {
+                        let cur_page = *page_index;
+                        let total_pages = *page_count;
+
+                        // Navigation toolbar
+                        ui.horizontal(|ui| {
+                            let can_prev = cur_page > 0;
+                            let can_next = cur_page + 1 < total_pages;
+
+                            if ui
+                                .add_enabled(can_prev, Button::new("< Prev"))
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                next_pdf_page = Some(cur_page - 1);
+                            }
+
+                            ui.label(
+                                RichText::new(format!(
+                                    "Halaman {} / {}",
+                                    cur_page + 1,
+                                    total_pages
+                                ))
+                                .strong()
+                                .size(11.5)
+                                .color(Palette::INK),
+                            );
+
+                            if ui
+                                .add_enabled(can_next, Button::new("Next >"))
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                next_pdf_page = Some(cur_page + 1);
+                            }
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new("Scroll ganti hal.")
+                                        .size(10.0)
+                                        .color(Palette::INK_MUTED),
+                                );
+                            });
+                        });
+
+                        ui.add_space(6.0);
+
+                        let pdf_box_h = (preview_height - 44.0).max(120.0);
+                        ui.vertical_centered(|ui| {
+                            if let Some(ref tex) = self.preview.current_texture {
+                                let max_w = ui.available_width() - 4.0;
+                                let resp = ui.add(
+                                    egui::Image::new(tex)
+                                        .max_size(vec2(max_w, pdf_box_h))
+                                        .rounding(Rounding::same(6.0)),
+                                );
+                                // Scroll wheel over PDF page flips pages smoothly!
+                                if resp.hovered()
+                                    && self.last_pdf_scroll.elapsed() >= Duration::from_millis(220)
+                                {
+                                    let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
+                                    if scroll_y < -8.0 && cur_page + 1 < total_pages {
+                                        next_pdf_page = Some(cur_page + 1);
+                                        self.last_pdf_scroll = Instant::now();
+                                    } else if scroll_y > 8.0 && cur_page > 0 {
+                                        next_pdf_page = Some(cur_page - 1);
+                                        self.last_pdf_scroll = Instant::now();
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    // IMAGE PREVIEW
                     Some(PreviewContent::Image { caption, .. }) => {
                         let cap = caption.clone();
                         ui.vertical_centered(|ui| {
@@ -1519,16 +2122,134 @@ impl FastSearchApp {
                             ui.label(RichText::new(cap).size(11.0).color(Palette::INK_SECONDARY));
                         });
                     }
-                    Some(PreviewContent::Text { snippet, truncated }) => {
+                    // ZIP ARCHIVE INSPECTOR
+                    Some(PreviewContent::Archive(listing)) => {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Isi Arsip ZIP ({} item • {})",
+                                    format_count(listing.total_entries),
+                                    format_bytes(listing.total_uncompressed)
+                                ))
+                                .strong()
+                                .size(12.0)
+                                .color(Palette::INK),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                for entry in &listing.entries {
+                                    ui.horizontal(|ui| {
+                                        icons::draw_category_icon(
+                                            ui,
+                                            if entry.is_dir {
+                                                FileCategory::Folder
+                                            } else {
+                                                FileCategory::Other
+                                            },
+                                            12.0,
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&entry.name)
+                                                    .size(11.5)
+                                                    .color(Palette::INK),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if !entry.is_dir {
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format_bytes(
+                                                            entry.uncompressed_size,
+                                                        ))
+                                                        .size(10.5)
+                                                        .color(Palette::INK_MUTED),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    });
+                                }
+                                if listing.truncated {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("... menampilkan 100 item pertama")
+                                            .size(10.5)
+                                            .color(Palette::INK_MUTED),
+                                    );
+                                }
+                            });
+                    }
+                    // CODE / TEXT / OFFICE DOCUMENT PREVIEW
+                    Some(PreviewContent::Text {
+                        snippet,
+                        truncated,
+                        show_line_numbers,
+                        header_note,
+                    }) => {
+                        ui.horizontal(|ui| {
+                            if let Some(note) = header_note {
+                                ui.label(
+                                    RichText::new(note)
+                                        .strong()
+                                        .size(11.5)
+                                        .color(Palette::LIME_DARK),
+                                );
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new("Copy Teks")
+                                                .size(10.5)
+                                                .color(Palette::INK_SECONDARY),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    copy_snippet_text = Some(snippet.clone());
+                                }
+                            });
+                        });
+                        ui.add_space(2.0);
                         egui::ScrollArea::both()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(snippet)
-                                        .monospace()
-                                        .size(11.3)
-                                        .color(Palette::INK),
-                                );
+                                if *show_line_numbers {
+                                    let numbered: String = snippet
+                                        .lines()
+                                        .take(400)
+                                        .enumerate()
+                                        .map(|(i, l)| format!("{:>3} | {}", i + 1, l))
+                                        .collect::<Vec<_>>()
+                                        .join("\n");
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(numbered)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(Palette::INK),
+                                        )
+                                        .selectable(true),
+                                    );
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(snippet)
+                                                .size(12.0)
+                                                .color(Palette::INK),
+                                        )
+                                        .wrap()
+                                        .selectable(true),
+                                    );
+                                }
                                 if *truncated {
                                     ui.add_space(6.0);
                                     ui.label(
@@ -1541,6 +2262,7 @@ impl FastSearchApp {
                                 }
                             });
                     }
+                    // FOLDER PREVIEW (clickable children!)
                     Some(PreviewContent::Folder {
                         item_count,
                         children,
@@ -1571,14 +2293,24 @@ impl FastSearchApp {
                                             },
                                             13.0,
                                         );
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(name)
-                                                    .size(12.0)
-                                                    .color(Palette::INK),
+                                        let r = ui
+                                            .add(
+                                                Button::new(
+                                                    RichText::new(name)
+                                                        .size(11.8)
+                                                        .color(Palette::INK),
+                                                )
+                                                .frame(false),
                                             )
-                                            .truncate(),
-                                        );
+                                            .on_hover_cursor(CursorIcon::PointingHand);
+                                        if r.double_clicked() {
+                                            let child_full = if selected.path.ends_with('\\') {
+                                                format!("{}{}", selected.path, name)
+                                            } else {
+                                                format!("{}\\{}", selected.path, name)
+                                            };
+                                            open_child_path = Some(child_full);
+                                        }
                                     });
                                 }
                             });
@@ -1594,6 +2326,16 @@ impl FastSearchApp {
                     }
                 }
             });
+
+        if let Some(p) = next_pdf_page {
+            self.preview.request_pdf_page(p);
+        }
+        if let Some(txt) = copy_snippet_text {
+            self.copy_text(&txt, "Isi teks disalin ke clipboard");
+        }
+        if let Some(cp) = open_child_path {
+            self.open_file(&cp, true);
+        }
 
         ui.add_space(10.0);
 
@@ -1617,7 +2359,11 @@ impl FastSearchApp {
                     } else if ext.is_empty() {
                         selected.category.label().to_string()
                     } else {
-                        format!("{} (.{})", selected.category.label(), ext.to_uppercase())
+                        format!(
+                            "{} (.{})",
+                            selected.category.label(),
+                            ext.to_uppercase()
+                        )
                     })
                     .size(11.5)
                     .strong()
@@ -1676,9 +2422,195 @@ impl FastSearchApp {
         );
     }
 
+    fn render_delete_confirm_window(&mut self, ctx: &egui::Context) {
+        let Some((path, name)) = self.confirm_delete_path.clone() else {
+            return;
+        };
+        let mut close_modal = false;
+        let mut confirmed = false;
+
+        egui::Window::new("Pindah ke Recycle Bin?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Pindahkan \"{}\" ke Windows Recycle Bin?", name))
+                        .strong()
+                        .size(13.5)
+                        .color(Palette::INK),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(&path)
+                        .monospace()
+                        .size(11.0)
+                        .color(Palette::INK_SECONDARY),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Aman — file tidak dihapus permanen dan masih bisa dikembalikan dari Recycle Bin.")
+                        .size(11.5)
+                        .color(Palette::LIME_DARK),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let del_btn = Button::new(
+                        RichText::new("Pindahkan ke Recycle Bin")
+                            .color(Palette::SURFACE)
+                            .strong(),
+                    )
+                    .fill(Palette::DESTRUCTIVE)
+                    .stroke(Stroke::NONE);
+                    if ui.add(del_btn).clicked() {
+                        confirmed = true;
+                        close_modal = true;
+                    }
+                    if ui.button("Batal").clicked() {
+                        close_modal = true;
+                    }
+                });
+            });
+
+        if confirmed {
+            self.preview.invalidate_path(&path);
+            match move_to_recycle_bin(&path) {
+                Ok(()) => {
+                    if let Ok(mut s) = self.store.write() {
+                        s.remove_path(&path);
+                    }
+                    self.search_dirty = true;
+                    self.set_toast(format!("\"{}\" dipindahkan ke Recycle Bin", name));
+                }
+                Err(e) => self.set_toast(e),
+            }
+        }
+        if close_modal {
+            self.confirm_delete_path = None;
+        }
+    }
+
+    fn render_rename_window(&mut self, ctx: &egui::Context) {
+        let Some((old_path, mut edit_name, mut err_msg)) = self.rename_dialog.take() else {
+            return;
+        };
+        let mut close_modal = false;
+        let mut do_rename = false;
+
+        egui::Window::new("Ubah Nama")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Masukkan nama baru:")
+                        .size(12.5)
+                        .color(Palette::INK),
+                );
+                ui.add_space(6.0);
+                let resp = ui.add(
+                    TextEdit::singleline(&mut edit_name).desired_width(ui.available_width()),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    do_rename = true;
+                }
+                if let Some(ref e) = err_msg {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(e).size(11.5).color(Palette::DESTRUCTIVE));
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let save_btn = Button::new(
+                        RichText::new("Simpan")
+                            .color(Palette::SURFACE)
+                            .strong(),
+                    )
+                    .fill(Palette::INK)
+                    .stroke(Stroke::NONE);
+                    if ui.add(save_btn).clicked() {
+                        do_rename = true;
+                    }
+                    if ui.button("Batal").clicked() {
+                        close_modal = true;
+                    }
+                });
+            });
+
+        if do_rename {
+            self.preview.invalidate_path(&old_path);
+            match rename_entry(&old_path, &edit_name) {
+                Ok(_new_path) => {
+                    if let Ok(mut s) = self.store.write() {
+                        s.rename_path(&old_path, edit_name.trim());
+                    }
+                    self.search_dirty = true;
+                    self.set_toast(format!("Nama diubah menjadi \"{}\"", edit_name.trim()));
+                    close_modal = true;
+                }
+                Err(e) => {
+                    err_msg = Some(e);
+                }
+            }
+        }
+
+        if !close_modal {
+            self.rename_dialog = Some((old_path, edit_name, err_msg));
+        }
+    }
+
+    fn render_help_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.help_open;
+        egui::Window::new("Panduan Cepat Fast Search")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(480.0)
+            .show(ctx, |ui| {
+                ui.heading(RichText::new("Shortcut Keyboard").size(14.0).color(Palette::INK));
+                ui.add_space(4.0);
+                egui::Grid::new("help_keys").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                    for (k, desc) in [
+                        ("Alt + Space", "Buka / sembunyikan Fast Search dari mana saja"),
+                        ("Ctrl + F / Ctrl + L", "Fokus langsung ke kotak pencarian"),
+                        ("Panah Atas / Bawah", "Pindah hasil & tampilkan pratinjau instan"),
+                        ("Enter", "Buka file yang dipilih"),
+                        ("Ctrl + Enter", "Buka folder lokasi file di Windows Explorer"),
+                        ("F2", "Ubah nama file / folder"),
+                        ("Ctrl + Shift + C", "Salin lokasi lengkap file (Path)"),
+                    ] {
+                        ui.label(RichText::new(k).monospace().strong().size(11.5).color(Palette::INK));
+                        ui.label(RichText::new(desc).size(11.5).color(Palette::INK_SECONDARY));
+                        ui.end_row();
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.heading(RichText::new("Filter Pintar (Opsional)").size(14.0).color(Palette::INK));
+                ui.add_space(4.0);
+                egui::Grid::new("help_filters").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                    for (ex, desc) in [
+                        ("ext:pdf atau *.mp4", "Cari berdasarkan ekstensi file"),
+                        ("size:>100mb", "Cari file yang lebih besar dari 100 MB"),
+                        ("dm:today / dm:7d", "File yang diubah hari ini / 7 hari terakhir"),
+                        ("drive:D:", "Cari khusus di drive tertentu"),
+                        ("content:\"kata\"", "Cari isi teks di dalam dokumen kode/txt/log"),
+                    ] {
+                        ui.label(RichText::new(ex).monospace().strong().size(11.5).color(Palette::LIME_DARK));
+                        ui.label(RichText::new(desc).size(11.5).color(Palette::INK_SECONDARY));
+                        ui.end_row();
+                    }
+                });
+            });
+        self.help_open = open;
+    }
+
     fn render_settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_open;
-        egui::Window::new("Pengaturan fast-search")
+        egui::Window::new("Pengaturan Fast Search")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -1688,7 +2620,7 @@ impl FastSearchApp {
                 if ui
                     .checkbox(
                         &mut self.config.fuzzy_search,
-                        "Aktifkan Fuzzy Search (toleran typo & singkatan)",
+                        "Aktifkan Fuzzy Search (toleran salah ketik & singkatan)",
                     )
                     .changed()
                 {
@@ -1708,7 +2640,7 @@ impl FastSearchApp {
                 if ui
                     .checkbox(
                         &mut self.config.minimize_to_tray,
-                        "Minimize ke System Tray saat ditutup (hemat RAM, buka via Alt+Space)",
+                        "Minimize ke System Tray saat klik X (buka lagi via Alt+Space)",
                     )
                     .changed()
                 {
@@ -1720,13 +2652,13 @@ impl FastSearchApp {
                 ui.add_space(8.0);
 
                 ui.heading(
-                    RichText::new("Exclude / Ignore Folders")
+                    RichText::new("Folder yang Dikecualikan (Exclude)")
                         .size(14.5)
                         .color(Palette::INK),
                 );
                 ui.label(
                     RichText::new(
-                        "Folder di daftar ini tidak akan diindeks agar hasil bersih & RAM hemat.",
+                        "Folder di daftar ini dilewati saat memindai agar hasil bersih & RAM hemat.",
                     )
                     .size(11.5)
                     .color(Palette::INK_SECONDARY),

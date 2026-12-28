@@ -19,7 +19,6 @@ pub struct SystemIntegration {
     _tray: Option<TrayIcon>,
     _hotkey_manager: Option<GlobalHotKeyManager>,
     action_rx: Receiver<SystemAction>,
-    pub hotkey_registered: bool,
 }
 
 impl SystemIntegration {
@@ -42,13 +41,11 @@ impl SystemIntegration {
                 .ok()
         });
 
-        let mut hotkey_registered = false;
         let mut hotkey_id = None;
         let hotkey_manager = GlobalHotKeyManager::new().ok();
         if let Some(ref mgr) = hotkey_manager {
             let hk = HotKey::new(Some(Modifiers::ALT), Code::Space);
             if mgr.register(hk).is_ok() {
-                hotkey_registered = true;
                 hotkey_id = Some(hk.id());
             }
         }
@@ -92,7 +89,6 @@ impl SystemIntegration {
             _tray: tray,
             _hotkey_manager: hotkey_manager,
             action_rx,
-            hotkey_registered,
         }
     }
 

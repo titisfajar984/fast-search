@@ -1,3 +1,5 @@
+use crate::archive_office::{extract_office_text_preview, inspect_zip_archive, ArchiveListing};
+use crate::media::{AudioPreviewPlayer, VideoPreviewPlayer};
 use crate::model::{DisplayEntry, FileCategory};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
@@ -10,9 +12,9 @@ use std::thread;
 use std::time::UNIX_EPOCH;
 
 const MAX_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
-const MAX_IMAGE_DIM: u32 = 512;
+const MAX_IMAGE_DIM: u32 = 520;
 const SHELL_THUMB_DIM: i32 = 384;
-const LRU_CAPACITY: usize = 12;
+const LRU_CAPACITY: usize = 8; // Strict 8-item cache keeps RAM firmly within 40-70 MB
 
 #[derive(Clone)]
 pub enum PreviewContent {
@@ -23,11 +25,21 @@ pub enum PreviewContent {
     Text {
         snippet: String,
         truncated: bool,
+        show_line_numbers: bool,
+        header_note: Option<String>,
     },
     Image {
         color_image: egui::ColorImage,
         caption: String,
     },
+    PdfPage {
+        color_image: egui::ColorImage,
+        page_index: u32,
+        page_count: u32,
+    },
+    VideoPlayer,
+    AudioPlayer,
+    Archive(ArchiveListing),
     Folder {
         item_count: usize,
         children: Vec<(String, bool)>,
@@ -50,6 +62,7 @@ pub struct PreviewData {
 pub struct PreviewRequest {
     pub generation: u64,
     pub entry: DisplayEntry,
+    pub pdf_page: u32,
 }
 
 pub struct PreviewResponse {
@@ -57,8 +70,13 @@ pub struct PreviewResponse {
     pub data: PreviewData,
 }
 
-/// Dedicated async Preview Worker with cancellation token, native Windows.Data.Pdf Page 1 renderer,
-/// Windows Shell Thumbnail support, and bounded LRU cache (12 items).
+/// Dedicated async Preview Worker supporting:
+/// - Multi-page PDF navigation (native Windows.Data.Pdf, Prev/Next/Scroll)
+/// - Live Video playback (native Windows Media Foundation)
+/// - Live Audio playback (native Windows MCI)
+/// - Office document text preview (.docx/.pptx/.xlsx)
+/// - ZIP archive content listing
+/// - Images, Code/Logs with line numbers, Folders & Shell Thumbnails
 pub struct PreviewController {
     req_tx: Sender<PreviewRequest>,
     res_rx: Receiver<PreviewResponse>,
@@ -66,7 +84,11 @@ pub struct PreviewController {
     current_gen: u64,
     pub current: Option<PreviewData>,
     pub current_texture: Option<egui::TextureHandle>,
-    current_texture_path: Option<String>,
+    current_texture_key: Option<String>,
+    pub current_entry: Option<DisplayEntry>,
+    pub current_pdf_page: u32,
+    pub video: VideoPreviewPlayer,
+    pub audio: AudioPreviewPlayer,
     cache: HashMap<String, PreviewData>,
     cache_order: VecDeque<String>,
 }
@@ -77,6 +99,7 @@ impl PreviewController {
         let (res_tx, res_rx) = mpsc::channel::<PreviewResponse>();
         let generation = Arc::new(AtomicU64::new(0));
         let gen_worker = Arc::clone(&generation);
+        let ctx_worker = ctx.clone();
 
         thread::spawn(move || {
             #[cfg(windows)]
@@ -103,7 +126,7 @@ impl PreviewController {
                         generation: req.generation,
                         data,
                     });
-                    ctx.request_repaint();
+                    ctx_worker.request_repaint();
                 }
             }
 
@@ -120,17 +143,34 @@ impl PreviewController {
             current_gen: 0,
             current: None,
             current_texture: None,
-            current_texture_path: None,
+            current_texture_key: None,
+            current_entry: None,
+            current_pdf_page: 0,
+            video: VideoPreviewPlayer::new(ctx),
+            audio: AudioPreviewPlayer::default(),
             cache: HashMap::new(),
             cache_order: VecDeque::new(),
         }
     }
 
     pub fn release_memory(&mut self) {
+        self.video.stop_and_release();
+        self.audio.stop();
         self.current_texture = None;
-        self.current_texture_path = None;
+        self.current_texture_key = None;
         self.cache.clear();
         self.cache_order.clear();
+    }
+
+    pub fn invalidate_path(&mut self, path: &str) {
+        self.cache.retain(|k, _| !k.starts_with(path));
+        if self.current.as_ref().map(|c| c.path.as_str()) == Some(path) {
+            self.video.stop_and_release();
+            self.audio.stop();
+            self.current = None;
+            self.current_texture = None;
+            self.current_texture_key = None;
+        }
     }
 
     pub fn request(&mut self, entry: &DisplayEntry) {
@@ -138,11 +178,56 @@ impl PreviewController {
             return;
         }
 
+        self.video.stop_and_release();
+        self.audio.stop();
+        self.current_entry = Some(entry.clone());
+        self.current_pdf_page = 0;
+
+        // Direct interactive video / audio players
+        if entry.is_online && !entry.is_dir {
+            let ext = entry.ext().to_ascii_lowercase();
+            if is_playable_video(&ext) {
+                self.generation.fetch_add(1, Ordering::Relaxed);
+                self.video.load(&entry.path);
+                self.current = Some(PreviewData {
+                    path: entry.path.clone(),
+                    size: entry.size,
+                    modified_secs: entry.modified_secs,
+                    content: PreviewContent::VideoPlayer,
+                });
+                return;
+            }
+            if is_playable_audio(&ext) {
+                self.generation.fetch_add(1, Ordering::Relaxed);
+                self.audio.load(&entry.path);
+                self.current = Some(PreviewData {
+                    path: entry.path.clone(),
+                    size: entry.size,
+                    modified_secs: entry.modified_secs,
+                    content: PreviewContent::AudioPlayer,
+                });
+                return;
+            }
+        }
+
+        self.request_with_page(entry, 0);
+    }
+
+    pub fn request_pdf_page(&mut self, page_index: u32) {
+        let Some(entry) = self.current_entry.clone() else {
+            return;
+        };
+        self.current_pdf_page = page_index;
+        self.request_with_page(&entry, page_index);
+    }
+
+    fn request_with_page(&mut self, entry: &DisplayEntry, pdf_page: u32) {
         let next_gen = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         self.current_gen = next_gen;
 
+        let cache_key = cache_key_for(&entry.path, pdf_page);
         if entry.is_online {
-            if let Some(cached) = self.cache.get(&entry.path).cloned() {
+            if let Some(cached) = self.cache.get(&cache_key).cloned() {
                 self.current = Some(cached);
                 return;
             }
@@ -165,18 +250,26 @@ impl PreviewController {
             let _ = self.req_tx.send(PreviewRequest {
                 generation: next_gen,
                 entry: entry.clone(),
+                pdf_page,
             });
         }
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
+        self.video.poll(ctx);
+        self.audio.poll(ctx);
+
         while let Ok(res) = self.res_rx.try_recv() {
             if res.generation == self.current_gen {
                 if !matches!(
                     res.data.content,
                     PreviewContent::Loading | PreviewContent::Error(_)
                 ) {
-                    let key = res.data.path.clone();
+                    let page = match res.data.content {
+                        PreviewContent::PdfPage { page_index, .. } => page_index,
+                        _ => 0,
+                    };
+                    let key = cache_key_for(&res.data.path, page);
                     if !self.cache.contains_key(&key) {
                         self.cache_order.push_back(key.clone());
                         if self.cache_order.len() > LRU_CAPACITY {
@@ -192,21 +285,46 @@ impl PreviewController {
         }
 
         if let Some(ref data) = self.current {
-            if let PreviewContent::Image {
-                ref color_image, ..
-            } = data.content
-            {
-                if self.current_texture_path.as_deref() != Some(data.path.as_str()) {
-                    let tex = ctx.load_texture(
-                        format!("preview_{}", data.path),
-                        color_image.clone(),
-                        egui::TextureOptions::LINEAR,
-                    );
-                    self.current_texture = Some(tex);
-                    self.current_texture_path = Some(data.path.clone());
+            match &data.content {
+                PreviewContent::Image { color_image, .. } => {
+                    let key = format!("img:{}", data.path);
+                    if self.current_texture_key.as_deref() != Some(key.as_str()) {
+                        let tex = ctx.load_texture(
+                            "preview_active_image",
+                            color_image.clone(),
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.current_texture = Some(tex);
+                        self.current_texture_key = Some(key);
+                    }
                 }
+                PreviewContent::PdfPage {
+                    color_image,
+                    page_index,
+                    ..
+                } => {
+                    let key = format!("pdf:{}:{}", data.path, page_index);
+                    if self.current_texture_key.as_deref() != Some(key.as_str()) {
+                        let tex = ctx.load_texture(
+                            "preview_active_image",
+                            color_image.clone(),
+                            egui::TextureOptions::LINEAR,
+                        );
+                        self.current_texture = Some(tex);
+                        self.current_texture_key = Some(key);
+                    }
+                }
+                _ => {}
             }
         }
+    }
+}
+
+fn cache_key_for(path: &str, pdf_page: u32) -> String {
+    if pdf_page == 0 {
+        path.to_string()
+    } else {
+        format!("{}#p{}", path, pdf_page)
     }
 }
 
@@ -262,7 +380,7 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
         if let Ok(rd) = fs::read_dir(path) {
             for item in rd.flatten() {
                 count += 1;
-                if children.len() < 40 {
+                if children.len() < 50 {
                     let name = item.file_name().to_string_lossy().into_owned();
                     let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
                     children.push((name, is_dir));
@@ -318,22 +436,54 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
         }
     }
 
-    // 2. Native Windows 10/11 Built-in PDF Page 1 Renderer (works WITHOUT Adobe Reader!)
-    if ext_lower == "pdf" && size <= 100 * 1024 * 1024 {
-        if let Some((color_image, page_count)) = render_pdf_first_page_windows(path_str) {
+    // 2. Multi-page PDF Renderer (native Windows 10/11 Windows.Data.Pdf — zero Adobe Reader needed!)
+    if ext_lower == "pdf" && size <= 150 * 1024 * 1024 {
+        if let Some((color_image, clamped_page, page_count)) =
+            render_pdf_page_windows(path_str, req.pdf_page)
+        {
             return PreviewData {
                 path: path_str.clone(),
                 size,
                 modified_secs,
-                content: PreviewContent::Image {
+                content: PreviewContent::PdfPage {
                     color_image,
-                    caption: format!("PDF — Halaman 1 dari {}", page_count),
+                    page_index: clamped_page,
+                    page_count,
                 },
             };
         }
     }
 
-    // 3. Text / Code / Log preview (capped at 64 KB)
+    // 3. Office Document Text Preview (.docx, .pptx, .xlsx)
+    if matches!(ext_lower.as_str(), "docx" | "pptx" | "xlsx") && size <= 40 * 1024 * 1024 {
+        if let Some(snippet) = extract_office_text_preview(path, &ext_lower) {
+            return PreviewData {
+                path: path_str.clone(),
+                size,
+                modified_secs,
+                content: PreviewContent::Text {
+                    snippet,
+                    truncated: false,
+                    show_line_numbers: false,
+                    header_note: Some(format!("Pratinjau Dokumen .{}", ext_lower.to_uppercase())),
+                },
+            };
+        }
+    }
+
+    // 4. ZIP Archive Contents Inspector
+    if ext_lower == "zip" && size <= 500 * 1024 * 1024 {
+        if let Some(listing) = inspect_zip_archive(path) {
+            return PreviewData {
+                path: path_str.clone(),
+                size,
+                modified_secs,
+                content: PreviewContent::Archive(listing),
+            };
+        }
+    }
+
+    // 5. Text / Code / Log preview (capped at 64 KB with line numbers!)
     if is_text_ext(&ext_lower) {
         if let Ok(mut file) = File::open(path) {
             let mut buf = vec![0u8; MAX_TEXT_PREVIEW_BYTES];
@@ -346,21 +496,26 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
                         path: path_str.clone(),
                         size,
                         modified_secs,
-                        content: PreviewContent::Text { snippet, truncated },
+                        content: PreviewContent::Text {
+                            snippet,
+                            truncated,
+                            show_line_numbers: true,
+                            header_note: None,
+                        },
                     };
                 }
             }
         }
     }
 
-    // 4. Native Windows Shell Thumbnail (Video frames, Office DOCX/XLSX/PPTX, etc.)
+    // 6. Native Windows Shell Thumbnail fallback (other documents/media)
     if let Some(thumb) = load_windows_shell_thumbnail(path_str, SHELL_THUMB_DIM) {
         let caption = match req.entry.category {
             FileCategory::Document => {
-                format!("Pratinjau Dokumen .{} (Windows Shell)", ext_lower.to_uppercase())
+                format!("Pratinjau Dokumen .{}", ext_lower.to_uppercase())
             }
-            FileCategory::Video => "Thumbnail Video (Windows Shell)".to_string(),
-            _ => "Thumbnail (Windows Shell)".to_string(),
+            FileCategory::Video => "Thumbnail Video".to_string(),
+            _ => "Thumbnail Pratinjau".to_string(),
         };
         return PreviewData {
             path: path_str.clone(),
@@ -375,11 +530,8 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
 
     let note = match req.entry.category {
         FileCategory::Audio => "File Audio — Klik 'Buka' untuk memutar.",
-        FileCategory::Archive => "File Arsip terkompresi.",
-        FileCategory::Document => {
-            "Pratinjau dokumen Office belum tersedia di sistem ini. Klik 'Buka' untuk membuka."
-        }
-        _ => "Pratinjau visual tidak tersedia untuk format ini.",
+        FileCategory::Archive => "File Arsip terkompresi — Klik 'Buka' untuk melihat isi.",
+        _ => "Pratinjau langsung tidak tersedia untuk format ini. Klik 'Buka' untuk membuka.",
     };
 
     PreviewData {
@@ -392,10 +544,9 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
     }
 }
 
-/// Renders Page 1 of any PDF natively using Windows 10/11 built-in `Windows.Data.Pdf` WinRT API.
-/// Zero external DLLs, zero Adobe Reader needed!
+/// Renders ANY page of a PDF natively using Windows 10/11 built-in `Windows.Data.Pdf`.
 #[cfg(windows)]
-fn render_pdf_first_page_windows(path: &str) -> Option<(egui::ColorImage, u32)> {
+fn render_pdf_page_windows(path: &str, page_index: u32) -> Option<(egui::ColorImage, u32, u32)> {
     use windows::core::HSTRING;
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
     use windows::Storage::StorageFile;
@@ -409,10 +560,11 @@ fn render_pdf_first_page_windows(path: &str) -> Option<(egui::ColorImage, u32)> 
         return None;
     }
 
-    let page = doc.GetPage(0).ok()?;
+    let clamped = page_index.min(page_count - 1);
+    let page = doc.GetPage(clamped).ok()?;
     let stream = InMemoryRandomAccessStream::new().ok()?;
     let opts = PdfPageRenderOptions::new().ok()?;
-    let _ = opts.SetDestinationWidth(480);
+    let _ = opts.SetDestinationWidth(540);
 
     page.RenderWithOptionsToStreamAsync(&stream, &opts)
         .ok()?
@@ -436,16 +588,16 @@ fn render_pdf_first_page_windows(path: &str) -> Option<(egui::ColorImage, u32)> 
     let dim = [rgba.width() as usize, rgba.height() as usize];
     Some((
         egui::ColorImage::from_rgba_unmultiplied(dim, rgba.as_raw()),
+        clamped,
         page_count,
     ))
 }
 
 #[cfg(not(windows))]
-fn render_pdf_first_page_windows(_path: &str) -> Option<(egui::ColorImage, u32)> {
+fn render_pdf_page_windows(_path: &str, _page_index: u32) -> Option<(egui::ColorImage, u32, u32)> {
     None
 }
 
-/// Fetches an OS-cached thumbnail via `IShellItemImageFactory::GetImage` with strict GDI cleanup.
 #[cfg(windows)]
 fn load_windows_shell_thumbnail(path: &str, max_dim: i32) -> Option<egui::ColorImage> {
     use std::ffi::c_void;
@@ -544,6 +696,14 @@ fn load_windows_shell_thumbnail(_path: &str, _max_dim: i32) -> Option<egui::Colo
 
 fn is_decodable_image(ext: &str) -> bool {
     matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico")
+}
+
+fn is_playable_video(ext: &str) -> bool {
+    matches!(ext, "mp4" | "mov" | "m4v" | "wmv" | "avi" | "mkv" | "webm")
+}
+
+fn is_playable_audio(ext: &str) -> bool {
+    matches!(ext, "mp3" | "wav" | "wma" | "m4a")
 }
 
 pub fn is_text_ext(ext: &str) -> bool {

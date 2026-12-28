@@ -15,8 +15,8 @@ fn main() {
         res.set_manifest(
             r#"
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="0.5.2.0" processorArchitecture="amd64" name="FastSearch.Desktop" type="win32"/>
-  <description>Fast Search — Offline Windows File Search</description>
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="amd64" name="FastSearch.Desktop" type="win32"/>
+  <description>Fast Search — All-Rounder Offline Windows File Search</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

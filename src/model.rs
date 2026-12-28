@@ -344,6 +344,15 @@ pub struct DisplayEntry {
     pub is_dir: bool,
     pub is_online: bool,
     pub drive_label: String,
+    /// Non-zero in Duplicate Finder mode (e.g., `2` = 2 identical copies found).
+    pub dup_group_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    Search,
+    LargestFiles,
+    Duplicates,
 }
 
 impl DisplayEntry {

@@ -2,12 +2,17 @@ pub mod cache;
 pub mod drives;
 pub mod mft;
 pub mod walker;
+pub mod watcher;
 
 use crate::model::{trim_process_memory, DriveInfo, IndexMethod, VolumeData};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+/// Cached snapshots newer than 6 hours skip redundant full-disk scans on startup
+/// (real-time watcher keeps user files live at 0% idle CPU & 40-65 MB RAM!).
+const CACHE_FRESH_SECS: i64 = 6 * 3600;
 
 #[derive(Default)]
 pub struct IndexStore {
@@ -38,6 +43,80 @@ impl IndexStore {
         });
         list
     }
+
+    /// Instantly removes a deleted path from the live in-RAM index without rescanning.
+    pub fn remove_path(&mut self, full_path: &str) {
+        let mut changed = false;
+        for vol in self.volumes.values_mut() {
+            if !vol.drive.is_online {
+                continue;
+            }
+            let prefix = format!("{}:", vol.drive.letter);
+            if !full_path
+                .get(0..2)
+                .is_some_and(|p| p.eq_ignore_ascii_case(&prefix))
+            {
+                continue;
+            }
+            let data = Arc::make_mut(&mut vol.data);
+            let before = data.entries.len();
+            let mut keep_idx = Vec::with_capacity(before);
+            for (i, e) in data.entries.iter().enumerate() {
+                if !data.full_path(e).eq_ignore_ascii_case(full_path) {
+                    keep_idx.push(i);
+                }
+            }
+            if keep_idx.len() != before {
+                let mut new_entries = Vec::with_capacity(keep_idx.len());
+                for i in keep_idx {
+                    new_entries.push(data.entries[i]);
+                }
+                data.entries = new_entries;
+                vol.drive.file_count = data.entries.len();
+                changed = true;
+            }
+        }
+        if changed {
+            self.revision += 1;
+        }
+    }
+
+    /// Instantly updates a renamed path in the live in-RAM index without rescanning.
+    pub fn rename_path(&mut self, old_path: &str, new_name: &str) {
+        let mut changed = false;
+        for vol in self.volumes.values_mut() {
+            if !vol.drive.is_online {
+                continue;
+            }
+            let prefix = format!("{}:", vol.drive.letter);
+            if !old_path
+                .get(0..2)
+                .is_some_and(|p| p.eq_ignore_ascii_case(&prefix))
+            {
+                continue;
+            }
+            let data = Arc::make_mut(&mut vol.data);
+            let found = data
+                .entries
+                .iter()
+                .position(|e| data.full_path(e).eq_ignore_ascii_case(old_path));
+            if let Some(idx) = found {
+                let old_entry = data.entries[idx];
+                data.entries.swap_remove(idx);
+                data.push_entry(
+                    new_name,
+                    old_entry.dir_id,
+                    old_entry.size_bytes(),
+                    chrono::Utc::now().timestamp(),
+                    old_entry.is_dir(),
+                );
+                changed = true;
+            }
+        }
+        if changed {
+            self.revision += 1;
+        }
+    }
 }
 
 pub enum IndexCommand {
@@ -61,21 +140,27 @@ pub fn start_background_indexer(
     cmd_rx: std::sync::mpsc::Receiver<IndexCommand>,
     ctx: egui::Context,
 ) {
+    // Launch zero-CPU non-Admin real-time watcher for User Profile folders
+    watcher::start_user_profile_watcher(Arc::clone(&store), ctx.clone());
+
     thread::spawn(move || {
         lower_thread_priority();
 
         let mut excluded = initial_excluded;
+        let now_ts = chrono::Utc::now().timestamp();
 
         // 1. Load cached snapshots immediately (instant startup + Offline Index)
         let cached = cache::load_all_snapshots();
+        let mut cached_timestamps: HashMap<(u32, char), i64> = HashMap::new();
         if !cached.is_empty() {
             if let Ok(mut s) = store.write() {
                 for mut snap in cached {
+                    let key = (snap.drive.serial, snap.drive.letter);
+                    cached_timestamps.insert(key, snap.drive.last_indexed_secs);
                     snap.drive.is_online = false;
                     snap.drive.is_scanning = false;
                     snap.drive.method = IndexMethod::CachedOffline;
                     snap.drive.file_count = snap.data.entries.len();
-                    let key = (snap.drive.serial, snap.drive.letter);
                     s.volumes.insert(
                         key,
                         VolumeState {
@@ -89,21 +174,35 @@ pub fn start_background_indexer(
             ctx.request_repaint();
         }
 
-        // 2. Register ALL mounted drives immediately
+        // 2. Register ALL mounted drives immediately; skip redundant scan if cache is fresh (< 6h)!
         let mut known_online: HashSet<(u32, char)> = HashSet::new();
         let initial_drives = drives::enumerate_mounted_drives();
+        let mut drives_needing_scan: Vec<DriveInfo> = Vec::new();
+
         if let Ok(mut s) = store.write() {
-            for mut d in initial_drives.clone() {
+            for mut d in initial_drives {
                 let key = (d.serial, d.letter);
                 known_online.insert(key);
-                d.is_online = true;
-                d.is_scanning = true;
                 let existing = s
                     .volumes
                     .get(&key)
                     .map(|v| Arc::clone(&v.data))
                     .unwrap_or_else(|| Arc::new(VolumeData::default()));
+                let last_ts = cached_timestamps.get(&key).copied().unwrap_or(0);
+                let is_fresh = !existing.entries.is_empty()
+                    && last_ts > 0
+                    && (now_ts - last_ts).abs() < CACHE_FRESH_SECS;
+
+                d.is_online = true;
+                d.is_scanning = !is_fresh;
                 d.file_count = existing.entries.len();
+                d.last_indexed_secs = last_ts;
+                d.method = IndexMethod::ParallelWalker;
+
+                if !is_fresh {
+                    drives_needing_scan.push(d.clone());
+                }
+
                 s.volumes.insert(
                     key,
                     VolumeState {
@@ -114,17 +213,16 @@ pub fn start_background_indexer(
             }
             s.revision += 1;
         }
+        trim_process_memory();
         ctx.request_repaint();
 
-        // Scan drives sequentially in background to keep PEAK RAM ultra-low (50-100 MB)!
-        // Non-C drives first (usually smaller & user data), then C:.
-        let mut scan_order = initial_drives;
-        scan_order.sort_by_key(|d| if d.letter == 'C' { 1 } else { 0 });
-        for d in scan_order {
+        // Scan only drives without a fresh cache (non-C first, then C)
+        drives_needing_scan.sort_by_key(|d| if d.letter == 'C' { 1 } else { 0 });
+        for d in drives_needing_scan {
             scan_single_drive_low_ram(d, &excluded, &store, &ctx);
         }
 
-        // 3. Low-CPU watch loop (2.5s interval): commands + external drive hot-plug
+        // 3. Low-CPU watch loop (3s interval): commands + external drive hot-plug
         loop {
             while let Ok(cmd) = cmd_rx.try_recv() {
                 match cmd {
@@ -133,7 +231,8 @@ pub fn start_background_indexer(
                     }
                     IndexCommand::RescanAll { excluded: new_ex } => {
                         excluded = new_ex;
-                        let current = drives::enumerate_mounted_drives();
+                        let mut current = drives::enumerate_mounted_drives();
+                        current.sort_by_key(|d| if d.letter == 'C' { 1 } else { 0 });
                         for d in current {
                             scan_single_drive_low_ram(d, &excluded, &store, &ctx);
                         }
@@ -170,7 +269,7 @@ pub fn start_background_indexer(
                 }
             }
 
-            thread::sleep(Duration::from_millis(2500));
+            thread::sleep(Duration::from_millis(3000));
         }
     });
 }
@@ -207,7 +306,6 @@ fn scan_single_drive_low_ram(
     };
     ctx.request_repaint();
 
-    // Try NTFS MFT if elevated; otherwise use ultra-low-RAM single-copy streaming FindFirstFileExW
     match mft::scan_ntfs_mft(&drive, excluded) {
         Ok(data) => {
             drive.method = IndexMethod::NtfsMft;
@@ -230,7 +328,6 @@ fn scan_single_drive_low_ram(
         Err(_) => {
             drive.method = IndexMethod::ParallelWalker;
             if !had_cache {
-                // Pre-reserve arena capacity so Vec doesn't reallocate repeatedly during fast NVMe scans
                 if let Ok(mut s) = store.write() {
                     if let Some(vol) = s.volumes.get_mut(&key) {
                         let v = Arc::make_mut(&mut vol.data);
@@ -258,7 +355,6 @@ fn scan_single_drive_low_ram(
                     }
                 });
 
-                // Shrink to exact fit & save snapshot
                 if let Ok(mut s) = store.write() {
                     if let Some(vol) = s.volumes.get_mut(&key) {
                         Arc::make_mut(&mut vol.data).shrink_to_fit();
@@ -273,7 +369,6 @@ fn scan_single_drive_low_ram(
                     }
                 }
             } else {
-                // Warm cache is already searchable! Build fresh arena cleanly, swap once, drop old!
                 let fresh = std::sync::Mutex::new(VolumeData::default());
                 walker::walk_drive_into(&drive, excluded, |batches| {
                     let mut f = fresh.lock().unwrap_or_else(|e| e.into_inner());

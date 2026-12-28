@@ -38,7 +38,8 @@
 | Feature | Windows Explorer | `fast-search` |
 |---|---|---|
 | **Search Speed** | Slow, frequently *Not Responding* on large drives | **< 1 ms** parallel search in RAM |
-| **Side Preview Pane** | Often freezes UI on large files | **100% Async All-Rounder** (images, documents, PDFs, video/Office thumbnails, code/logs, folder contents &amp; metadata) |
+| **Side Preview Pane** | Often freezes UI on large files | **100% Async All-Rounder** — **live Video player**, **Audio player**, **multi-page PDF viewer** (Prev/Next + scroll), **Word/Excel/PowerPoint text preview**, **ZIP inspector**, **images**, **code with line numbers**, &amp; **folder contents** |
+| **Storage Cleanup** | Manual sorting per folder | **1-Click Largest Files**, **Duplicate Finder** (with recoverable Recycle Bin delete), **F2 Rename**, &amp; **Export CSV/TXT** |
 | **Unplugged External HDD/SSD** | Cannot search once unplugged | **Offline Index** — search unplugged drives anytime with `OFFLINE` badge |
 | **Memory Footprint** | 200–600+ MB | **~33 MB idle / ~66 MB active** (20-byte packed Arena) |
 | **Admin Rights** | N/A | **Not required** (optional Admin unlocks NTFS MFT turbo) |
@@ -52,11 +53,14 @@
 - **20-Byte Packed Arena Engine** — All filenames & folder paths live in contiguous byte arenas (only 4 allocations per drive) with automatic OS working-set trimming.
 - **Zero-Admin Instant Start** — Native Windows `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`) streams results live in `< 1 second` and saves a schema-versioned local cache for instant startups.
 - **Auto-Detect External Drives + Offline Index** — Plug in any USB/HDD/SSD to index automatically; unplug it and keep searching its contents with an **`OFFLINE`** indicator.
-- **Anti-Freeze Side Preview Pane (All File Types)** — Dedicated low-priority worker thread with bounded LRU cache:
-  - **Images** (`png, jpg, webp, gif, bmp, ico`) with auto-resize
-  - **Documents, Videos &amp; Office** (Word, Excel, PowerPoint, PDF, MP4/MKV) via native Windows rendering &amp; Shell Thumbnails
-  - **Code, Text &amp; Logs** (safe 64 KB cap for instant opening)
-  - **Audio, Archives &amp; Folders** (instant folder contents &amp; complete file metadata)
+- **Anti-Freeze Side Preview Pane (All File Types)** — Dedicated low-priority worker thread with strict 8-item LRU cache (keeps RAM within 40–70 MB):
+  - **Live Video Player** (`mp4, mov, mkv, avi, wmv, webm`) — Play/Pause &amp; timeline scrubbing via native Windows Media Foundation (zero FFmpeg bloat)
+  - **Live Audio Player** (`mp3, wav, m4a, wma`) — Play/Pause &amp; seek bar right inside the preview pane
+  - **Multi-Page PDF Viewer** — Navigate **all pages** with `Prev / Next` buttons or mouse scroll wheel via native Windows `Windows.Data.Pdf`
+  - **Office Document Preview** (`docx, pptx, xlsx`) — Instant readable document, slide, and spreadsheet preview
+  - **ZIP Archive Inspector** — View files, folders, and sizes inside `.zip` archives without extracting
+  - **Images, Code &amp; Logs** — Auto-resized images + monospace code/log viewer with line numbers &amp; 1-click Copy Text
+- **Storage Cleanup &amp; Utilities (v1.0.0)** — **1-Click Largest Files**, **Duplicate Finder** (with estimated reclaimable space &amp; safe **Move to Recycle Bin**), **F2 Rename**, **Export to CSV (Excel) / TXT**, and real-time non-Admin background file watcher (`ReadDirectoryChangesW`).
 - **Keyboard-First Productivity** — Global Hotkey (`Alt + Space`), System Tray standby, Single-Instance guard, Pin/Favorites, Recent Searches, and Exclude/Ignore Folders.
 
 ---

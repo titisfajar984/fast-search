@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod archive_office;
+mod file_ops;
 mod indexer;
+mod media;
 mod model;
 mod preview;
 mod query;
@@ -79,8 +82,8 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("fast-search")
-        .with_inner_size([1240.0, 760.0])
-        .with_min_inner_size([860.0, 520.0]);
+        .with_inner_size([1280.0, 780.0])
+        .with_min_inner_size([880.0, 540.0]);
 
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);

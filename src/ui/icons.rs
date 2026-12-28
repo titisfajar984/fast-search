@@ -171,3 +171,32 @@ pub fn paint_category_icon(p: &Painter, rect: Rect, category: FileCategory) {
         }
     }
 }
+
+/// Vector bar-chart icon for "File Terbesar".
+pub fn paint_largest_icon(p: &Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let w = s * 0.22;
+    let b = rect.bottom() - s * 0.12;
+    let x1 = rect.left() + s * 0.12;
+    let x2 = rect.left() + s * 0.40;
+    let x3 = rect.left() + s * 0.68;
+    p.rect_filled(Rect::from_min_max(pos2(x1, b - s * 0.35), pos2(x1 + w, b)), Rounding::same(1.5), color);
+    p.rect_filled(Rect::from_min_max(pos2(x2, b - s * 0.60), pos2(x2 + w, b)), Rounding::same(1.5), color);
+    p.rect_filled(Rect::from_min_max(pos2(x3, b - s * 0.82), pos2(x3 + w, b)), Rounding::same(1.5), color);
+}
+
+/// Vector overlapping-cards icon for "Cari Duplikat".
+pub fn paint_duplicate_icon(p: &Painter, rect: Rect, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let back = Rect::from_min_max(
+        pos2(rect.left() + s * 0.12, rect.top() + s * 0.12),
+        pos2(rect.right() - s * 0.28, rect.bottom() - s * 0.28),
+    );
+    let front = Rect::from_min_max(
+        pos2(rect.left() + s * 0.30, rect.top() + s * 0.30),
+        pos2(rect.right() - s * 0.10, rect.bottom() - s * 0.10),
+    );
+    p.rect_stroke(back, Rounding::same(2.0), Stroke::new(1.3_f32, color));
+    p.rect_filled(front, Rounding::same(2.0), Palette::SURFACE);
+    p.rect_stroke(front, Rounding::same(2.0), Stroke::new(1.4_f32, color));
+}

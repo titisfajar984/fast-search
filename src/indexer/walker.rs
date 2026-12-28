@@ -102,10 +102,10 @@ where
     ));
     let on_chunk = Arc::new(on_chunk);
 
-    let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let cores = thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
     let worker_count = match drive.kind {
-        DriveKind::Fixed => cores.clamp(4, 8),
-        _ => 2, // Gentle on USB/external spinning HDDs
+        DriveKind::Fixed => (cores / 2).clamp(2, 6), // Fast on NVMe, gentle on low-core potato laptops
+        _ => 2,
     };
 
     thread::scope(|s| {
