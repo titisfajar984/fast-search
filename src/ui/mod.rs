@@ -33,6 +33,8 @@ pub struct FastSearchApp {
     query: String,
     view_mode: ViewMode,
     chip_category: FileCategory,
+    expanded_category: Option<FileCategory>,
+    selected_subfilter: Option<(&'static str, &'static [&'static str])>,
     pinned_only: bool,
     selected_drive: Option<char>,
     sort_field: SortField,
@@ -96,6 +98,8 @@ impl FastSearchApp {
             query: String::new(),
             view_mode: ViewMode::Search,
             chip_category: FileCategory::All,
+            expanded_category: None,
+            selected_subfilter: None,
             pinned_only: false,
             selected_drive: None,
             sort_field: SortField::Name,
@@ -128,10 +132,12 @@ impl FastSearchApp {
 
     fn run_search_now(&mut self) {
         let search_out = if let Ok(store) = self.store.read() {
+            let sub_exts = self.selected_subfilter.map(|(_, exts)| exts).unwrap_or(&[]);
             let opts = SearchOptions {
                 raw_query: &self.query,
                 view_mode: self.view_mode,
                 chip_category: self.chip_category,
+                sub_extensions: sub_exts,
                 selected_drive: self.selected_drive,
                 include_offline: self.config.show_offline_drives,
                 fuzzy_enabled: self.config.fuzzy_search,
@@ -576,144 +582,206 @@ impl FastSearchApp {
                         .color(Palette::INK),
                 );
                 ui.label(
-                    RichText::new("v1.0")
+                    RichText::new("v1.0.1")
                         .size(10.5)
                         .color(Palette::INK_MUTED),
                 );
             }
         });
 
-        ui.add_space(12.0);
+        ui.add_space(10.0);
 
-        let categories = [
-            FileCategory::All,
-            FileCategory::Document,
-            FileCategory::Image,
-            FileCategory::Video,
-            FileCategory::Audio,
-            FileCategory::Archive,
-            FileCategory::Code,
-            FileCategory::Folder,
-        ];
+        // Scrollable middle section so expanded dropdowns never push the bottom card off-screen
+        let bottom_reserve = if self.sidebar_collapsed { 34.0 } else { 132.0 };
+        let nav_scroll_h = (ui.available_height() - bottom_reserve).max(120.0);
 
-        for cat in categories {
-            let active =
-                self.view_mode == ViewMode::Search && !self.pinned_only && self.chip_category == cat;
-            if self.sidebar_nav_item(ui, cat, cat.label(), active, None) {
-                self.view_mode = ViewMode::Search;
-                self.pinned_only = false;
-                self.chip_category = cat;
-                self.search_dirty = true;
-            }
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("sidebar_main_scroll")
+            .max_height(nav_scroll_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let categories = [
+                    FileCategory::All,
+                    FileCategory::Document,
+                    FileCategory::Image,
+                    FileCategory::Video,
+                    FileCategory::Audio,
+                    FileCategory::Archive,
+                    FileCategory::Code,
+                    FileCategory::Folder,
+                ];
 
-        let pin_badge = if self.pinned_set.is_empty() {
-            None
-        } else {
-            Some(self.pinned_set.len())
-        };
-        if self.sidebar_nav_item(
-            ui,
-            FileCategory::Other,
-            "Pin / Favorit",
-            self.view_mode == ViewMode::Search && self.pinned_only,
-            pin_badge,
-        ) {
-            self.view_mode = ViewMode::Search;
-            self.pinned_only = !self.pinned_only;
-            self.search_dirty = true;
-        }
+                for cat in categories {
+                    let subfilters = cat.subfilters();
+                    let has_children = !subfilters.is_empty();
+                    let is_expanded =
+                        !self.sidebar_collapsed && self.expanded_category == Some(cat);
+                    let active = self.view_mode == ViewMode::Search
+                        && !self.pinned_only
+                        && self.chip_category == cat
+                        && self.selected_subfilter.is_none();
+                    let parent_has_active_child = self.view_mode == ViewMode::Search
+                        && !self.pinned_only
+                        && self.chip_category == cat
+                        && self.selected_subfilter.is_some();
 
-        // Stage 5 — PEMBERSIH / ALAT Section
-        ui.add_space(8.0);
-        ui.separator();
-        ui.add_space(6.0);
-        if !self.sidebar_collapsed {
-            ui.label(
-                RichText::new("PEMBERSIH")
-                    .size(10.0)
-                    .strong()
-                    .color(Palette::INK_MUTED),
-            );
-            ui.add_space(2.0);
-        }
-
-        if self.sidebar_tool_item(
-            ui,
-            "File Terbesar",
-            self.view_mode == ViewMode::LargestFiles,
-            true,
-        ) {
-            if self.view_mode == ViewMode::LargestFiles {
-                self.view_mode = ViewMode::Search;
-            } else {
-                self.view_mode = ViewMode::LargestFiles;
-                self.pinned_only = false;
-            }
-            self.search_dirty = true;
-        }
-
-        if self.sidebar_tool_item(
-            ui,
-            "Cari Duplikat",
-            self.view_mode == ViewMode::Duplicates,
-            false,
-        ) {
-            if self.view_mode == ViewMode::Duplicates {
-                self.view_mode = ViewMode::Search;
-            } else {
-                self.view_mode = ViewMode::Duplicates;
-                self.pinned_only = false;
-            }
-            self.search_dirty = true;
-        }
-
-        if !self.sidebar_collapsed {
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("DRIVES")
-                        .size(10.0)
-                        .strong()
-                        .color(Palette::INK_MUTED),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if self.selected_drive.is_some()
-                        && ui
-                            .add(
-                                Button::new(
-                                    RichText::new("Semua")
-                                        .size(10.5)
-                                        .color(Palette::LIME_DARK)
-                                        .strong(),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                    {
-                        self.selected_drive = None;
+                    if self.sidebar_nav_item(
+                        ui,
+                        cat,
+                        cat.label(),
+                        active || parent_has_active_child,
+                        None,
+                        if has_children { Some(is_expanded) } else { None },
+                    ) {
+                        self.view_mode = ViewMode::Search;
+                        self.pinned_only = false;
+                        if has_children {
+                            if self.chip_category == cat && self.selected_subfilter.is_none() {
+                                // Clicking active parent again toggles dropdown open/closed
+                                self.expanded_category =
+                                    if is_expanded { None } else { Some(cat) };
+                            } else {
+                                // Selecting parent shows all items in category & expands dropdown
+                                self.chip_category = cat;
+                                self.selected_subfilter = None;
+                                self.expanded_category = Some(cat);
+                            }
+                        } else {
+                            self.chip_category = cat;
+                            self.selected_subfilter = None;
+                            self.expanded_category = None;
+                        }
                         self.search_dirty = true;
                     }
-                });
-            });
-            ui.add_space(3.0);
 
-            let max_drive_h = (ui.available_height() - 125.0).max(56.0);
-            egui::ScrollArea::vertical()
-                .id_salt("sidebar_drives")
-                .max_height(max_drive_h)
-                .show(ui, |ui| {
+                    // Render indented Acru-style sub-items with left vertical connector line!
+                    if is_expanded {
+                        for &(sub_label, sub_exts) in subfilters {
+                            let sub_active = self.view_mode == ViewMode::Search
+                                && !self.pinned_only
+                                && self.chip_category == cat
+                                && self.selected_subfilter.map(|(l, _)| l) == Some(sub_label);
+                            if self.sidebar_sub_item(ui, sub_label, sub_active) {
+                                self.view_mode = ViewMode::Search;
+                                self.pinned_only = false;
+                                self.chip_category = cat;
+                                if sub_active {
+                                    self.selected_subfilter = None;
+                                } else {
+                                    self.selected_subfilter = Some((sub_label, sub_exts));
+                                }
+                                self.search_dirty = true;
+                            }
+                        }
+                        ui.add_space(2.0);
+                    }
+                }
+
+                let pin_badge = if self.pinned_set.is_empty() {
+                    None
+                } else {
+                    Some(self.pinned_set.len())
+                };
+                if self.sidebar_nav_item(
+                    ui,
+                    FileCategory::Other,
+                    "Pin / Favorit",
+                    self.view_mode == ViewMode::Search && self.pinned_only,
+                    pin_badge,
+                    None,
+                ) {
+                    self.view_mode = ViewMode::Search;
+                    self.pinned_only = !self.pinned_only;
+                    self.selected_subfilter = None;
+                    self.search_dirty = true;
+                }
+
+                // Stage 5 — PEMBERSIH / ALAT Section
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                if !self.sidebar_collapsed {
+                    ui.label(
+                        RichText::new("PEMBERSIH")
+                            .size(10.0)
+                            .strong()
+                            .color(Palette::INK_MUTED),
+                    );
+                    ui.add_space(2.0);
+                }
+
+                if self.sidebar_tool_item(
+                    ui,
+                    "File Terbesar",
+                    self.view_mode == ViewMode::LargestFiles,
+                    true,
+                ) {
+                    if self.view_mode == ViewMode::LargestFiles {
+                        self.view_mode = ViewMode::Search;
+                    } else {
+                        self.view_mode = ViewMode::LargestFiles;
+                        self.pinned_only = false;
+                    }
+                    self.search_dirty = true;
+                }
+
+                if self.sidebar_tool_item(
+                    ui,
+                    "Cari Duplikat",
+                    self.view_mode == ViewMode::Duplicates,
+                    false,
+                ) {
+                    if self.view_mode == ViewMode::Duplicates {
+                        self.view_mode = ViewMode::Search;
+                    } else {
+                        self.view_mode = ViewMode::Duplicates;
+                        self.pinned_only = false;
+                    }
+                    self.search_dirty = true;
+                }
+
+                if !self.sidebar_collapsed {
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("DRIVES")
+                                .size(10.0)
+                                .strong()
+                                .color(Palette::INK_MUTED),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if self.selected_drive.is_some()
+                                && ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new("Semua")
+                                                .size(10.5)
+                                                .color(Palette::LIME_DARK)
+                                                .strong(),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .clicked()
+                            {
+                                self.selected_drive = None;
+                                self.search_dirty = true;
+                            }
+                        });
+                    });
+                    ui.add_space(3.0);
+
                     for d in drives {
                         if !d.is_online && !self.config.show_offline_drives {
                             continue;
                         }
                         self.draw_sidebar_drive_item(ui, d);
                     }
-                });
-        }
+                }
+            });
 
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
             let collapse_lbl = if self.sidebar_collapsed {
@@ -855,6 +923,7 @@ impl FastSearchApp {
         label: &str,
         active: bool,
         badge: Option<usize>,
+        chevron_expanded: Option<bool>,
     ) -> bool {
         let h = 31.0;
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
@@ -915,6 +984,30 @@ impl FastSearchApp {
                         egui::FontId::proportional(10.0),
                         Palette::SURFACE,
                     );
+                } else if let Some(expanded) = chevron_expanded {
+                    // Crisp vector chevron (> collapsed, v expanded)
+                    let cx = rect.right() - 14.0;
+                    let cy = rect.center().y;
+                    let c_stroke = Stroke::new(1.4_f32, Palette::INK_MUTED);
+                    if expanded {
+                        p.line_segment(
+                            [egui::pos2(cx - 3.5, cy - 1.5), egui::pos2(cx, cy + 2.0)],
+                            c_stroke,
+                        );
+                        p.line_segment(
+                            [egui::pos2(cx, cy + 2.0), egui::pos2(cx + 3.5, cy - 1.5)],
+                            c_stroke,
+                        );
+                    } else {
+                        p.line_segment(
+                            [egui::pos2(cx - 1.5, cy - 3.5), egui::pos2(cx + 2.0, cy)],
+                            c_stroke,
+                        );
+                        p.line_segment(
+                            [egui::pos2(cx + 2.0, cy), egui::pos2(cx - 1.5, cy + 3.5)],
+                            c_stroke,
+                        );
+                    }
                 }
             }
         }
@@ -924,6 +1017,54 @@ impl FastSearchApp {
         } else {
             resp.clicked()
         }
+    }
+
+    /// Indented sub-category item with clean vertical tree line (matching reference sidebar!).
+    fn sidebar_sub_item(&self, ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+        let h = 26.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+
+        if ui.is_rect_visible(rect) {
+            let p = ui.painter();
+            let line_x = rect.left() + 18.0;
+            // Subtle vertical connector line on the left
+            p.line_segment(
+                [egui::pos2(line_x, rect.top()), egui::pos2(line_x, rect.bottom())],
+                Stroke::new(1.2_f32, Palette::BORDER),
+            );
+
+            let pill_rect = Rect::from_min_max(
+                egui::pos2(rect.left() + 26.0, rect.top() + 1.0),
+                egui::pos2(rect.right(), rect.bottom() - 1.0),
+            );
+            if active {
+                p.rect_filled(pill_rect, Rounding::same(6.0), Palette::LIME_SOFT);
+                p.line_segment(
+                    [
+                        egui::pos2(line_x, rect.top() + 5.0),
+                        egui::pos2(line_x, rect.bottom() - 5.0),
+                    ],
+                    Stroke::new(2.0_f32, Palette::LIME_DARK),
+                );
+            } else if resp.hovered() {
+                p.rect_filled(pill_rect, Rounding::same(6.0), Palette::SURFACE_SUBTLE);
+            }
+
+            p.text(
+                egui::pos2(rect.left() + 34.0, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(12.0),
+                if active {
+                    Palette::LIME_DARK
+                } else {
+                    Palette::INK_SECONDARY
+                },
+            );
+        }
+
+        resp.clicked()
     }
 
     fn draw_sidebar_drive_item(&mut self, ui: &mut egui::Ui, d: &DriveInfo) {
@@ -1246,6 +1387,26 @@ impl FastSearchApp {
                                                 .color(Palette::AMBER_TEXT),
                                             );
                                         });
+                                }
+                                ViewMode::Search if self.selected_subfilter.is_some() => {
+                                    if let Some((sub_name, _)) = self.selected_subfilter {
+                                        Frame::none()
+                                            .fill(Palette::PILL_BG)
+                                            .rounding(Rounding::same(6.0))
+                                            .inner_margin(Margin::symmetric(6.0, 2.0))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{} • {}",
+                                                        self.chip_category.label(),
+                                                        sub_name
+                                                    ))
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(Palette::INK),
+                                                );
+                                            });
+                                    }
                                 }
                                 ViewMode::Search if self.content_search_active => {
                                     Frame::none()

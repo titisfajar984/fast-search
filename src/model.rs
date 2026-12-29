@@ -40,8 +40,15 @@ impl FileCategory {
             || ext.eq_ignore_ascii_case("docx")
             || ext.eq_ignore_ascii_case("xls")
             || ext.eq_ignore_ascii_case("xlsx")
+            || ext.eq_ignore_ascii_case("xlsm")
             || ext.eq_ignore_ascii_case("ppt")
             || ext.eq_ignore_ascii_case("pptx")
+            || ext.eq_ignore_ascii_case("vsd")
+            || ext.eq_ignore_ascii_case("vsdx")
+            || ext.eq_ignore_ascii_case("vss")
+            || ext.eq_ignore_ascii_case("vssx")
+            || ext.eq_ignore_ascii_case("vst")
+            || ext.eq_ignore_ascii_case("vstx")
             || ext.eq_ignore_ascii_case("txt")
             || ext.eq_ignore_ascii_case("rtf")
             || ext.eq_ignore_ascii_case("odt")
@@ -156,6 +163,35 @@ impl FileCategory {
             Self::Archive => "Arsip",
             Self::Code => "Kode",
             Self::Other => "Lainnya",
+        }
+    }
+
+    /// Sub-category extension presets shown in collapsible sidebar dropdowns.
+    pub fn subfilters(self) -> &'static [(&'static str, &'static [&'static str])] {
+        match self {
+            Self::Document => &[
+                ("PDF", &["pdf"]),
+                ("Word", &["doc", "docx", "rtf", "odt"]),
+                ("Excel / CSV", &["xls", "xlsx", "xlsm", "csv", "ods"]),
+                ("PowerPoint", &["ppt", "pptx", "odp"]),
+                ("Visio", &["vsd", "vsdx", "vss", "vssx", "vst", "vstx"]),
+                ("Teks / Catatan", &["txt", "md", "epub"]),
+            ],
+            Self::Image => &[
+                ("PNG / JPG / WebP", &["png", "jpg", "jpeg", "webp"]),
+                ("Desain (PSD / AI / SVG)", &["psd", "ai", "svg"]),
+                ("GIF / RAW / Lainnya", &["gif", "bmp", "ico", "tif", "tiff", "heic", "raw"]),
+            ],
+            Self::Video => &[
+                ("MP4 / MOV", &["mp4", "mov", "m4v"]),
+                ("MKV / AVI / WebM", &["mkv", "avi", "webm", "wmv", "flv"]),
+            ],
+            Self::Archive => &[
+                ("ZIP", &["zip"]),
+                ("RAR / 7Z", &["rar", "7z"]),
+                ("ISO / TAR / GZ", &["iso", "tar", "gz", "bz2", "xz"]),
+            ],
+            _ => &[],
         }
     }
 }

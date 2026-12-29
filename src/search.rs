@@ -27,6 +27,8 @@ pub struct SearchOptions<'a> {
     pub raw_query: &'a str,
     pub view_mode: ViewMode,
     pub chip_category: FileCategory,
+    /// Optional extension list from sidebar sub-category dropdown (e.g., Word, Excel, Visio, PDF).
+    pub sub_extensions: &'a [&'static str],
     pub selected_drive: Option<char>,
     pub include_offline: bool,
     pub fuzzy_enabled: bool,
@@ -69,6 +71,7 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
     let no_query_filters = opts.view_mode == ViewMode::Search
         && parsed.text_tokens.is_empty()
         && parsed.extensions.is_empty()
+        && opts.sub_extensions.is_empty()
         && parsed.size_filter.is_none()
         && parsed.modified_after.is_none()
         && parsed.content_query.is_none()
@@ -141,6 +144,16 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
                         && (!is_online || e.is_dir() || !is_text_ext(data.entry_ext(e)))
                     {
                         return None;
+                    }
+                    if !opts.sub_extensions.is_empty() {
+                        let ext = data.entry_ext(e);
+                        if !opts
+                            .sub_extensions
+                            .iter()
+                            .any(|wanted| wanted.eq_ignore_ascii_case(ext))
+                        {
+                            return None;
+                        }
                     }
                     if !parsed_ref.extensions.is_empty() {
                         let ext = data.entry_ext(e);
@@ -333,6 +346,16 @@ fn find_duplicates(
                     .all(|tok| contains_ascii_icase(name, tok))
             {
                 continue;
+            }
+            if !opts.sub_extensions.is_empty() {
+                let ext = data.entry_ext(e);
+                if !opts
+                    .sub_extensions
+                    .iter()
+                    .any(|wanted| wanted.eq_ignore_ascii_case(ext))
+                {
+                    continue;
+                }
             }
             if !parsed.extensions.is_empty() {
                 let ext = data.entry_ext(e);
@@ -624,6 +647,7 @@ mod tests {
                 raw_query: "laporan ext:pdf",
                 view_mode: ViewMode::Search,
                 chip_category: FileCategory::All,
+                sub_extensions: &[],
                 selected_drive: None,
                 include_offline: true,
                 fuzzy_enabled: true,
@@ -642,6 +666,7 @@ mod tests {
                 raw_query: "laporan ext:pdf",
                 view_mode: ViewMode::Search,
                 chip_category: FileCategory::All,
+                sub_extensions: &[],
                 selected_drive: None,
                 include_offline: false,
                 fuzzy_enabled: true,
@@ -666,6 +691,7 @@ mod tests {
                 raw_query: "",
                 view_mode: ViewMode::LargestFiles,
                 chip_category: FileCategory::All,
+                sub_extensions: &[],
                 selected_drive: None,
                 include_offline: true,
                 fuzzy_enabled: true,
@@ -684,6 +710,7 @@ mod tests {
                 raw_query: "",
                 view_mode: ViewMode::Duplicates,
                 chip_category: FileCategory::All,
+                sub_extensions: &[],
                 selected_drive: None,
                 include_offline: true,
                 fuzzy_enabled: true,
@@ -697,5 +724,54 @@ mod tests {
         assert_eq!(dups.total_matched, 2);
         assert_eq!(dups.reclaimable_bytes, 5_000_000);
         assert_eq!(dups.items[0].dup_group_count, 2);
+    }
+
+    #[test]
+    fn document_subfilter_matches_visio_and_word() {
+        let mut store = sample_store();
+        let mut data = VolumeData::default();
+        let d = data.push_dir("D:\\Diagram");
+        data.push_entry("Arsitektur_Jaringan.vsdx", d, 4096, 1700000000, false);
+        data.push_entry("Proposal.docx", d, 8192, 1700000000, false);
+        store.volumes.insert(
+            (3, 'D'),
+            VolumeState {
+                drive: DriveInfo {
+                    letter: 'D',
+                    label: "Data".into(),
+                    fs_type: "NTFS".into(),
+                    serial: 3,
+                    kind: DriveKind::Fixed,
+                    total_bytes: 100,
+                    free_bytes: 50,
+                    is_online: true,
+                    is_scanning: false,
+                    file_count: 2,
+                    method: IndexMethod::ParallelWalker,
+                    last_indexed_secs: 0,
+                },
+                data: Arc::new(data),
+            },
+        );
+
+        let empty_pins = HashSet::new();
+        let visio = execute_search(
+            &store,
+            &SearchOptions {
+                raw_query: "",
+                view_mode: ViewMode::Search,
+                chip_category: FileCategory::Document,
+                sub_extensions: &["vsd", "vsdx"],
+                selected_drive: None,
+                include_offline: true,
+                fuzzy_enabled: true,
+                pinned_only: false,
+                pinned_set: &empty_pins,
+                sort_field: SortField::Name,
+                sort_asc: true,
+            },
+        );
+        assert_eq!(visio.total_matched, 1);
+        assert_eq!(visio.items[0].name, "Arsitektur_Jaringan.vsdx");
     }
 }
