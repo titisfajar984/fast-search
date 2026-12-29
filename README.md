@@ -1,127 +1,130 @@
 <p align="center">
-  <img src="assets/social-preview.png" alt="fast-search — Instant Offline Windows File Search in Rust" width="100%" />
+  <img src="assets/social-preview.png" alt="Fast Search — All-Rounder Offline Windows File Search in Rust" width="100%" />
 </p>
 
-<h1 align="center">fast-search</h1>
+<h1 align="center">Fast Search</h1>
 
 <p align="center">
-  <strong>All-rounder offline Windows file search built with Rust.</strong><br/>
-  No more Windows Explorer <em>"Not Responding"</em> — find and preview <strong>any file on your laptop</strong> (documents, photos, videos, audio, archives, code, folders) across internal &amp; external drives in <strong>&lt; 1 ms</strong> and <strong>~33 MB RAM</strong>.
+  <strong>All-rounder offline Windows file search &amp; instant preview built with Rust.</strong><br/>
+  Find, preview, play, and clean up <strong>any file on your laptop</strong> across internal &amp; external drives in <strong>&lt; 1 ms</strong> — using only <strong>~33–63 MB RAM</strong>.
+</p>
+
+<p align="center">
+  <strong>English</strong> &nbsp;·&nbsp; <a href="README.id.md">Bahasa Indonesia</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/titisfajar984/fast-search/actions/workflows/ci.yml"><img src="https://github.com/titisfajar984/fast-search/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><img src="https://img.shields.io/github/v/release/titisfajar984/fast-search?color=7AC733" alt="Latest Release" /></a>
+  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><img src="https://img.shields.io/github/v/release/titisfajar984/fast-search?color=7AC733&label=release" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust" alt="Rust" />
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows" alt="Windows" />
-  <img src="https://img.shields.io/badge/RAM-~33%20MB%20Idle-7AC733" alt="RAM" />
-  <img src="https://img.shields.io/badge/Offline-100%25%20Local-111827" alt="Offline" />
-  <img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" />
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows" alt="Windows 10/11" />
+  <img src="https://img.shields.io/badge/RAM-33--63%20MB-7AC733" alt="RAM Footprint" />
+  <img src="https://img.shields.io/badge/Offline-100%25%20Local-111827" alt="100% Offline" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><strong>⬇ Download v1.0.0 (.exe, ~7 MB)</strong></a>
+  &nbsp;&nbsp;•&nbsp;&nbsp;
+  <a href="#-all-rounder-preview-pane">Preview Pane</a>
+  &nbsp;&nbsp;•&nbsp;&nbsp;
+  <a href="#-storage-cleanup--utilities">Cleanup Tools</a>
+  &nbsp;&nbsp;•&nbsp;&nbsp;
+  <a href="#-quick-start">Quick Start</a>
 </p>
 
 ---
 
-## Real-World Footprint (Task Manager)
+## Why Fast Search?
+
+Windows Explorer frequently freezes (*Not Responding*) when searching large drives — especially when the Preview Pane is turned on. **Fast Search** replaces that frustration with a native, memory-packed Rust desktop app engineered to feel effortless on **every laptop, from low-spec dual-core machines to high-end NVMe workstations**.
 
 <p align="center">
-  <img src="assets/task-manager-33mb.png" alt="Fast Search Task Manager — 0% CPU and 33.3 MB RAM" width="680" />
+  <img src="assets/task-manager-33mb.png" alt="Fast Search in Windows Task Manager — 0% CPU and 33.3 MB RAM" width="660" />
 </p>
 
 <p align="center">
-  <em>0% CPU &amp; 33.3 MB RAM on Windows 11 with full local index ready — runs smoothly from low-spec laptops to high-end workstations.</em>
+  <em>Real-world Task Manager footprint: <strong>0% CPU &amp; 33.3 MB RAM</strong> idle (~45–63 MB while actively browsing).</em>
 </p>
 
 ---
 
-## Windows Explorer vs `fast-search`
+## Windows Explorer vs Fast Search
 
-| Feature | Windows Explorer | `fast-search` |
+| Capability | Windows Explorer | Fast Search `v1.0.0` |
 |---|---|---|
-| **Search Speed** | Slow, frequently *Not Responding* on large drives | **< 1 ms** parallel search in RAM |
-| **Side Preview Pane** | Often freezes UI on large files | **100% Async All-Rounder** — **live Video player**, **Audio player**, **multi-page PDF viewer** (Prev/Next + scroll), **Word/Excel/PowerPoint text preview**, **ZIP inspector**, **images**, **code with line numbers**, &amp; **folder contents** |
-| **Storage Cleanup** | Manual sorting per folder | **1-Click Largest Files**, **Duplicate Finder** (with recoverable Recycle Bin delete), **F2 Rename**, &amp; **Export CSV/TXT** |
-| **Unplugged External HDD/SSD** | Cannot search once unplugged | **Offline Index** — search unplugged drives anytime with `OFFLINE` badge |
-| **Memory Footprint** | 200–600+ MB | **~33 MB idle / ~66 MB active** (20-byte packed Arena) |
-| **Admin Rights** | N/A | **Not required** (optional Admin unlocks NTFS MFT turbo) |
-| **Fuzzy & Content Search** | Basic substring only | **Fuzzy search** (`lapkeu` → `Laporan_Keuangan`) + `content:"text"` |
-| **Privacy & Telemetry** | Tied to OS cloud/Bing indexing | **100% Offline**, zero network requests, zero telemetry |
+| **Search Speed** | Slow; frequently hangs (*Not Responding*) | **< 1 ms** parallel in-RAM search |
+| **Side Preview Pane** | Freezes UI on large PDFs, videos, or logs | **100% Async All-Rounder** — live Video/Audio playback, multi-page PDF, Office docs, ZIP inspector, images, code &amp; folders |
+| **Unplugged External HDD / SSD** | Unsearchable once unplugged | **Offline Index** — search unplugged drives anytime with an `OFFLINE` badge |
+| **Memory Usage** | 200–600+ MB | **~33–63 MB RAM** (20-byte packed Arena + OS working-set trim) |
+| **Storage Cleanup** | Manual folder-by-folder hunting | **1-Click Largest Files**, **Duplicate Finder**, safe **Recycle Bin** delete, **F2 Rename**, &amp; **Export CSV/TXT** |
+| **Administrator Rights** | N/A | **Not required** — works out of the box with real-time user-folder watching |
+| **Privacy &amp; Network** | Integrated with OS cloud/Bing search | **100% Offline** — zero network calls, zero telemetry |
 
 ---
 
-## Key Features
+## ✨ All-Rounder Preview Pane
 
-- **20-Byte Packed Arena Engine** — All filenames & folder paths live in contiguous byte arenas (only 4 allocations per drive) with automatic OS working-set trimming.
-- **Zero-Admin Instant Start** — Native Windows `FindFirstFileExW` (`FindExInfoBasic` + `FIND_FIRST_EX_LARGE_FETCH`) streams results live in `< 1 second` and saves a schema-versioned local cache for instant startups.
-- **Auto-Detect External Drives + Offline Index** — Plug in any USB/HDD/SSD to index automatically; unplug it and keep searching its contents with an **`OFFLINE`** indicator.
-- **Anti-Freeze Side Preview Pane (All File Types)** — Dedicated low-priority worker thread with strict 8-item LRU cache (keeps RAM within 40–70 MB):
-  - **Live Video Player** (`mp4, mov, mkv, avi, wmv, webm`) — Play/Pause &amp; timeline scrubbing via native Windows Media Foundation (zero FFmpeg bloat)
-  - **Live Audio Player** (`mp3, wav, m4a, wma`) — Play/Pause &amp; seek bar right inside the preview pane
-  - **Multi-Page PDF Viewer** — Navigate **all pages** with `Prev / Next` buttons or mouse scroll wheel via native Windows `Windows.Data.Pdf`
-  - **Office Document Preview** (`docx, pptx, xlsx`) — Instant readable document, slide, and spreadsheet preview
-  - **ZIP Archive Inspector** — View files, folders, and sizes inside `.zip` archives without extracting
-  - **Images, Code &amp; Logs** — Auto-resized images + monospace code/log viewer with line numbers &amp; 1-click Copy Text
-- **Storage Cleanup &amp; Utilities (v1.0.0)** — **1-Click Largest Files**, **Duplicate Finder** (with estimated reclaimable space &amp; safe **Move to Recycle Bin**), **F2 Rename**, **Export to CSV (Excel) / TXT**, and real-time non-Admin background file watcher (`ReadDirectoryChangesW`).
-- **Keyboard-First Productivity** — Global Hotkey (`Alt + Space`), System Tray standby, Single-Instance guard, Pin/Favorites, Recent Searches, and Exclude/Ignore Folders.
+All previews run asynchronously on dedicated low-priority worker threads with instant cancellation and a strict 8-item LRU cache so scrolling through results never stutters:
+
+| File Category | Supported Formats | Preview Experience |
+|---|---|---|
+| **Video** | `.mp4`, `.mov`, `.mkv`, `.avi`, `.wmv`, `.webm`, `.m4v` | **Built-in live video player** (Play/Pause, click frame, timeline scrubbing, duration &amp; resolution) via native Windows Media Foundation — zero FFmpeg bloat |
+| **Audio** | `.mp3`, `.wav`, `.m4a`, `.wma` | **Built-in audio player** (Play/Pause, interactive seek bar &amp; live duration) |
+| **PDF** | `.pdf` | **Multi-page viewer** — flip through **every page** via `Prev / Next` buttons or mouse scroll wheel using native Windows `Windows.Data.Pdf` (no Adobe Reader needed) |
+| **Microsoft Office** | `.docx`, `.pptx`, `.xlsx` | Instant readable **document, slide, and spreadsheet text preview** + 1-click Copy Text |
+| **Archives** | `.zip` | **Live ZIP Inspector** — browse files, folders, and uncompressed sizes inside archives without extracting |
+| **Images** | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.bmp`, `.ico` | Crisp aspect-preserving preview with original resolution metadata |
+| **Code, Text &amp; Logs** | `.rs`, `.js`, `.ts`, `.py`, `.json`, `.csv`, `.md`, `.txt`, `.log`, etc. | Monospace viewer with **line numbers**, safe 64 KB cap (multi-GB logs open instantly), &amp; 1-click Copy Text |
+| **Folders** | Any directory | Item count &amp; clickable directory listing (double-click to open items directly) |
 
 ---
 
-## Architecture
+## 🧹 Storage Cleanup & Utilities
+
+- **Largest Files (1 Click)** — Instantly rank the biggest files across your entire laptop or any single drive to reclaim SSD/HDD space fast.
+- **Duplicate Finder (2-Pass Low-RAM)** — Detects duplicate files (identical name &amp; size) in milliseconds, marks them with `2x` / `3x` badges, and shows total reclaimable storage.
+- **Safe Move to Recycle Bin** — Delete clutter safely with a confirmation dialog using Windows `SHFileOperationW` (always recoverable from the Recycle Bin) and instant live index updates.
+- **Quick Rename (`F2`)** — Rename files/folders inline with Windows filename validation.
+- **Export Results (`CSV` / `TXT`)** — Export any search, largest-file list, or external drive inventory straight to Excel-ready UTF-8 BOM `.csv` or clean `.txt`.
+- **Auto-Detect External Drives &amp; Offline Index** — Plug in any USB/HDD/SSD for automatic indexing; unplug it and keep searching its contents anytime.
+- **Real-Time Non-Admin Watcher** — Uses `ReadDirectoryChangesW` on your User Profile (`Desktop`, `Documents`, `Downloads`, `Pictures`, `Videos`, `Music`) at 0% idle CPU so newly saved or downloaded files appear immediately.
+- **Smart Fresh-Cache Startup** — Skips redundant full-SSD scans when your local cache is fresh (< 6 hours), keeping startups instant and disk wear minimal.
+
+---
+
+## 🏗 Architecture
 
 ```mermaid
 flowchart LR
-    A["Windows Drives (C:, D:, USB/HDD)"] --> B["Background Indexer (Low-Priority)"]
+    A["Windows Drives (C:, D:, USB/HDD)"] --> B["Parallel Scanner (FindFirstFileExW + Condvar)"]
+    A2["User Profile (Desktop/Downloads/Docs)"] --> W["Real-Time Watcher (ReadDirectoryChangesW)"]
     B --> C["20-Byte ArenaEntry + Contiguous String Arena"]
+    W --> C
     C <--> D["Versioned Local Cache (%LOCALAPPDATA%)"]
-    C --> E["Parallel Search Engine (Rayon, 8-Byte MatchRef)"]
-    E --> F["Clean Light Bento UI (egui 60fps Virtualized List)"]
-    F --> G["Async Preview Worker (Cancel Token + Windows.Data.Pdf + Shell Thumb)"]
+    C --> E["Parallel Search / Largest / Duplicate Engine (Rayon)"]
+    E --> F["Light Bento UI (egui 60fps Virtualized Table)"]
+    F --> G["Async Preview Worker (Media Foundation, Windows.Data.Pdf, Office/ZIP)"]
 ```
 
 ---
 
-## Search Syntax & Filters
+## 🚀 Quick Start
 
-| Syntax | Example | Description |
-|---|---|---|
-| Free text / Fuzzy | `lap keu 2026` | Matches exact, prefix, substring, or fuzzy subsequence |
-| Extension | `ext:pdf,docx` or `*.mp4` | Filter by one or more file extensions |
-| Drive | `drive:E:` | Search only inside a specific drive (online or offline) |
-| Size | `size:>100mb`, `size:<500kb` | Filter files by size (`b`, `kb`, `mb`, `gb`) |
-| Date Modified | `dm:today`, `dm:7d`, `dm:30d` | Filter recently modified files (`today`, `7d`, `30d`, `12h`) |
-| Category | `type:doc`, `type:img`, `type:vid` | Filter by category (`dir`, `doc`, `img`, `vid`, `aud`, `arc`, `code`) |
-| Content Search | `content:"error 500"` | On-demand text search inside code/txt/md/log files (≤ 2 MB) |
-
----
-
-## Keyboard Shortcuts
-
-| Shortcut | Action |
-|---|---|
-| `Alt + Space` | Toggle `fast-search` window from anywhere (Global Hotkey) |
-| `Ctrl + L` / `Ctrl + F` | Focus search bar |
-| `↑` / `↓` | Navigate search results & live-update Preview Pane |
-| `Enter` | Open selected file |
-| `Ctrl + Enter` | Reveal file in Windows Explorer |
-| `Ctrl + Shift + C` | Copy full path to clipboard |
-
----
-
-## Quick Start
-
-### Option 1: Download Standalone Executable (Recommended)
-1. Download `fast-search.exe` (~7 MB, zero dependencies) from **[Releases](https://github.com/titisfajar984/fast-search/releases/latest)**.
-2. *(Optional)* Verify integrity against the GitHub Actions-generated `SHA256SUMS.txt`:
+### Option 1 — Standalone Executable (Recommended)
+1. Download **`fast-search.exe`** (~7 MB, zero external DLLs) from **[Releases](https://github.com/titisfajar984/fast-search/releases/latest)**.
+2. *(Optional)* Verify integrity against `SHA256SUMS.txt` generated by GitHub Actions:
    ```powershell
    Get-FileHash .\fast-search.exe -Algorithm SHA256
    ```
-3. Double-click `fast-search.exe` — no installation, no internet, and no Administrator rights required.
+3. Double-click **`fast-search.exe`** — no installer, no internet, and no Administrator rights required.
 
-### Option 2: Install via Scoop
+### Option 2 — Install via Scoop
 ```powershell
 scoop install https://raw.githubusercontent.com/titisfajar984/fast-search/main/scoop/fast-search.json
 ```
 
-### Option 3: Build from Source
+### Option 3 — Build from Source
 Requirements: Windows 10/11, [Rust](https://rustup.rs/) (stable MSVC), and Visual Studio Build Tools.
 
 ```powershell
@@ -131,19 +134,52 @@ cargo test
 cargo build --release
 ```
 
-The standalone binary is created at `target\release\fast-search.exe`.
+Output binary: `target\release\fast-search.exe`.
 
 ---
 
-## Privacy & Security
+## ⌨️ Keyboard Shortcuts & Optional Smart Filters
 
-- **100% Offline** — Zero network requests, zero telemetry, zero background cloud sync.
-- **Transparent Releases** — Automated builds via [GitHub Actions](.github/workflows/release.yml) with `cargo clippy -- -D warnings`, full unit tests, and `SHA256SUMS.txt`.
-- **Safe Local Cache** — Stored strictly under `%LOCALAPPDATA%\fast-search` with an 8-byte magic + schema version header and hard deserialization size caps.
-- **About Windows SmartScreen** — Because `fast-search` is an independent open-source project without a paid EV Code Signing certificate yet, Windows SmartScreen may show *"Windows protected your PC"* on first run. Click **More info → Run anyway**, verify the file against `SHA256SUMS.txt` built by GitHub Actions, or build directly from source with `cargo build --release`.
+<details>
+<summary><strong>Click to expand Keyboard Shortcuts &amp; Advanced Filter Syntax</strong></summary>
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Alt + Space` | Toggle Fast Search window from anywhere (Global Hotkey) |
+| `Ctrl + F` / `Ctrl + L` | Focus search bar |
+| `↑` / `↓` | Navigate results &amp; live-update Preview Pane |
+| `Enter` | Open selected file |
+| `Ctrl + Enter` | Reveal file in Windows Explorer |
+| `F2` | Rename selected file or folder |
+| `Ctrl + Shift + C` | Copy full path to clipboard |
+
+### Optional Smart Search Filters
+
+| Syntax | Example | Description |
+|---|---|---|
+| Free text / Fuzzy | `lap keu 2026` | Matches exact, prefix, substring, or typo-tolerant fuzzy subsequence |
+| Extension | `ext:pdf,docx` or `*.mp4` | Filter by one or more extensions |
+| Drive | `drive:E:` | Limit results to a specific drive (online or offline) |
+| Size | `size:>100mb`, `size:<500kb` | Filter by size (`b`, `kb`, `mb`, `gb`) |
+| Date Modified | `dm:today`, `dm:7d`, `dm:30d` | Filter recently modified files (`today`, `7d`, `30d`, `12h`) |
+| Category | `type:doc`, `type:vid`, `type:img` | Filter by type (`dir`, `doc`, `img`, `vid`, `aud`, `arc`, `code`) |
+| Content Search | `content:"error 500"` | On-demand text search inside code/txt/md/log files (≤ 2 MB) |
+
+</details>
 
 ---
 
-## License
+## 🔒 Privacy, Security & SmartScreen
 
-MIT License — see [LICENSE](LICENSE) for details.
+- **100% Offline** — Zero network requests, zero analytics, zero cloud indexing.
+- **Transparent Releases** — Built automatically from public source via [GitHub Actions](.github/workflows/release.yml) with `cargo clippy -- -D warnings`, full test suite, and `SHA256SUMS.txt`.
+- **Zero Heuristic Triggers** — Uses official Windows Shell (`ShellExecuteW`) and standard user-level APIs (`asInvoker` manifest).
+- **About Windows SmartScreen** — As an independent open-source project without a paid EV Code Signing certificate yet, Windows SmartScreen may show *"Windows protected your PC"* on first launch. Click **More info → Run anyway**, verify `SHA256SUMS.txt`, or build directly from source.
+
+---
+
+## 📄 License
+
+Released under the [MIT License](LICENSE). Contributions, bug reports, and feature ideas are always welcome!
