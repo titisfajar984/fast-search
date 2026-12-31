@@ -82,6 +82,7 @@ All previews run asynchronously on dedicated low-priority worker threads with in
 
 ## 🧹 Storage Cleanup & Utilities
 
+- **Collapsible Sub-Category Filters & Sortable Type Badges** — Expand sidebar categories (*Document → PDF, Word, Excel/CSV, PowerPoint, Visio*, plus Images, Videos & Archives) and sort results by color-coded file type (`Excel · XLSX`, `Word · DOCX`, `PDF`, `PNG`, `JPG`, `Visio`, etc.).
 - **Largest Files (1 Click)** — Instantly rank the biggest files across your entire laptop or any single drive to reclaim SSD/HDD space fast.
 - **Duplicate Finder (2-Pass Low-RAM)** — Detects duplicate files (identical name &amp; size) in milliseconds, marks them with `2x` / `3x` badges, and shows total reclaimable storage.
 - **Safe Move to Recycle Bin** — Delete clutter safely with a confirmation dialog using Windows `SHFileOperationW` (always recoverable from the Recycle Bin) and instant live index updates.
@@ -95,17 +96,9 @@ All previews run asynchronously on dedicated low-priority worker threads with in
 
 ## 🏗 Architecture
 
-```mermaid
-flowchart LR
-    A["Windows Drives (C:, D:, USB/HDD)"] --> B["Parallel Scanner (FindFirstFileExW + Condvar)"]
-    A2["User Profile (Desktop/Downloads/Docs)"] --> W["Real-Time Watcher (ReadDirectoryChangesW)"]
-    B --> C["20-Byte ArenaEntry + Contiguous String Arena"]
-    W --> C
-    C <--> D["Versioned Local Cache (%LOCALAPPDATA%)"]
-    C --> E["Parallel Search / Largest / Duplicate Engine (Rayon)"]
-    E --> F["Light Bento UI (egui 60fps Virtualized Table)"]
-    F --> G["Async Preview Worker (Media Foundation, Windows.Data.Pdf, Office/ZIP)"]
-```
+<p align="center">
+  <img src="assets/architecture.svg" alt="Fast Search System Architecture — Windows Drives & Real-Time Watcher into 20-Byte Arena Index Store, Rayon Query Engine, Light Bento UI, and Async Preview Pane" width="100%" />
+</p>
 
 ---
 

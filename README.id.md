@@ -82,6 +82,7 @@ Seluruh pratinjau berjalan asinkron di *worker thread* berprioritas rendah denga
 
 ## 🧹 Pembersih Penyimpanan & Utilitas
 
+- **Dropdown Sub-Kategori & Kolom Jenis File Berwarna** — Buka dropdown di sidebar (*Dokumen → PDF, Word, Excel/CSV, PowerPoint, Visio*, serta Gambar, Video & Arsip) dan lihat atau urutkan hasil berdasarkan badge jenis file berwarna (`Excel · XLSX`, `Word · DOCX`, `PDF`, `PNG`, `JPG`, `Visio`, dll.).
 - **File Terbesar (1 Klik)** — Langsung mengurutkan file dari ukuran terbesar di seluruh laptop atau per drive untuk cepat mengosongkan SSD/HDD yang penuh.
 - **Cari Duplikat (2-Pass Hemat RAM)** — Mendeteksi file kembar (nama &amp; ukuran sama) dalam hitungan milidetik, lengkap dengan badge `2x` / `3x` dan estimasi total ruang yang bisa dihemat.
 - **Hapus Aman ke Recycle Bin** — Dialog konfirmasi + Windows `SHFileOperationW` (tidak pernah menghapus permanen, selalu bisa dikembalikan dari Recycle Bin) dan langsung memperbarui hasil.
@@ -95,17 +96,9 @@ Seluruh pratinjau berjalan asinkron di *worker thread* berprioritas rendah denga
 
 ## 🏗 Arsitektur
 
-```mermaid
-flowchart LR
-    A["Drive Windows (C:, D:, USB/HDD)"] --> B["Scanner Paralel (FindFirstFileExW + Condvar)"]
-    A2["Profil User (Desktop/Downloads/Docs)"] --> W["Watcher Real-Time (ReadDirectoryChangesW)"]
-    B --> C["ArenaEntry 20-Byte + String Arena Kontigu"]
-    W --> C
-    C <--> D["Cache Lokal Berversi (%LOCALAPPDATA%)"]
-    C --> E["Mesin Pencari / File Terbesar / Duplikat (Rayon)"]
-    E --> F["UI Light Bento (egui Virtualized Table 60fps)"]
-    F --> G["Preview Worker Asinkron (Media Foundation, Windows.Data.Pdf, Office/ZIP)"]
-```
+<p align="center">
+  <img src="assets/architecture-id.svg" alt="Diagram Arsitektur Fast Search — Drive Windows & Watcher Real-Time ke Arena Index Store 20-Byte, Mesin Pencari Rayon, UI Light Bento, dan Preview Pane Asinkron" width="100%" />
+</p>
 
 ---
 
