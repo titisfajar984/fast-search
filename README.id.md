@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><strong>⬇ Unduh v1.0.0 (.exe, ~7 MB)</strong></a>
+  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><strong>⬇ Unduh v1.0.2 (.exe, ~7 MB)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-preview-pane-all-rounder">Preview Pane</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -51,7 +51,7 @@ Windows Explorer sering macet (*Not Responding*) saat mencari file di drive beru
 
 ## Perbandingan: Windows Explorer vs Fast Search
 
-| Fitur | Windows Explorer | Fast Search `v1.0.0` |
+| Fitur | Windows Explorer | Fast Search `v1.0.2` |
 |---|---|---|
 | **Kecepatan Pencarian** | Lambat, sering *Not Responding* | **< 1 ms** pencarian paralel di RAM |
 | **Preview Pane Samping** | Sering bikin macet saat klik file besar | **100% Asinkron All-Rounder** — putar Video/Audio langsung, PDF banyak halaman, dokumen Office, inspektor ZIP, gambar, kode &amp; folder |

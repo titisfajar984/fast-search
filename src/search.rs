@@ -266,6 +266,12 @@ pub fn execute_search(store: &IndexStore, opts: &SearchOptions<'_>) -> SearchOut
 
         let ord = match effective_sort {
             SortField::Name => cmp_ascii_icase(va.entry_name(ea), vb.entry_name(eb)),
+            SortField::FileType => match (ea.is_dir(), eb.is_dir()) {
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                _ => cmp_ascii_icase(va.entry_ext(ea), vb.entry_ext(eb))
+                    .then_with(|| cmp_ascii_icase(va.entry_name(ea), vb.entry_name(eb))),
+            },
             SortField::Path => va.parent_dir(ea).cmp(vb.parent_dir(eb)),
             SortField::Size => ea.size_bytes().cmp(&eb.size_bytes()),
             SortField::Modified => ea.modified_secs.cmp(&eb.modified_secs),
@@ -773,5 +779,89 @@ mod tests {
         );
         assert_eq!(visio.total_matched, 1);
         assert_eq!(visio.items[0].name, "Arsitektur_Jaringan.vsdx");
+    }
+
+    #[test]
+    fn sort_by_file_type_groups_folders_then_extensions() {
+        let mut store = IndexStore::default();
+        let mut data = VolumeData::default();
+        let d = data.push_dir("D:\\Work");
+        data.push_entry("Budget.xlsx", d, 1024, 1700000000, false);
+        data.push_entry("Report.pdf", d, 2048, 1700000000, false);
+        data.push_entry("Notes.docx", d, 512, 1700000000, false);
+        data.push_entry("Assets", d, 0, 1700000000, true);
+        store.volumes.insert(
+            (4, 'D'),
+            VolumeState {
+                drive: DriveInfo {
+                    letter: 'D',
+                    label: "Work".into(),
+                    fs_type: "NTFS".into(),
+                    serial: 4,
+                    kind: DriveKind::Fixed,
+                    total_bytes: 100,
+                    free_bytes: 50,
+                    is_online: true,
+                    is_scanning: false,
+                    file_count: 4,
+                    method: IndexMethod::ParallelWalker,
+                    last_indexed_secs: 0,
+                },
+                data: Arc::new(data),
+            },
+        );
+
+        let empty_pins = HashSet::new();
+        let res = execute_search(
+            &store,
+            &SearchOptions {
+                raw_query: "",
+                view_mode: ViewMode::Search,
+                chip_category: FileCategory::All,
+                sub_extensions: &[],
+                selected_drive: None,
+                include_offline: true,
+                fuzzy_enabled: true,
+                pinned_only: false,
+                pinned_set: &empty_pins,
+                sort_field: SortField::FileType,
+                sort_asc: true,
+            },
+        );
+        let labels: Vec<String> = res
+            .items
+            .iter()
+            .map(|i| i.type_label().into_owned())
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["Folder", "Word · DOCX", "PDF", "Excel · XLSX"]
+        );
+
+        let res_desc = execute_search(
+            &store,
+            &SearchOptions {
+                raw_query: "",
+                view_mode: ViewMode::Search,
+                chip_category: FileCategory::All,
+                sub_extensions: &[],
+                selected_drive: None,
+                include_offline: true,
+                fuzzy_enabled: true,
+                pinned_only: false,
+                pinned_set: &empty_pins,
+                sort_field: SortField::FileType,
+                sort_asc: false,
+            },
+        );
+        let desc_labels: Vec<String> = res_desc
+            .items
+            .iter()
+            .map(|i| i.type_label().into_owned())
+            .collect();
+        assert_eq!(
+            desc_labels,
+            vec!["Excel · XLSX", "PDF", "Word · DOCX", "Folder"]
+        );
     }
 }

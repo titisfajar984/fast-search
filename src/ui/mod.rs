@@ -582,7 +582,7 @@ impl FastSearchApp {
                         .color(Palette::INK),
                 );
                 ui.label(
-                    RichText::new("v1.0.1")
+                    RichText::new("v1.0.2")
                         .size(10.5)
                         .color(Palette::INK_MUTED),
                 );
@@ -1517,10 +1517,12 @@ impl FastSearchApp {
 
     fn render_results_card(&mut self, ui: &mut egui::Ui) {
         let total_w = ui.available_width();
-        let col_size_w = 88.0;
-        let col_mod_w = 126.0;
-        let col_name_w = (total_w * 0.35).clamp(170.0, 350.0);
-        let col_path_w = (total_w - col_name_w - col_size_w - col_mod_w - 36.0).max(110.0);
+        let col_type_w = 108.0;
+        let col_size_w = 84.0;
+        let col_mod_w = 124.0;
+        let col_name_w = (total_w * 0.32).clamp(160.0, 320.0);
+        let col_path_w =
+            (total_w - col_name_w - col_type_w - col_size_w - col_mod_w - 36.0).max(100.0);
 
         Frame::none()
             .fill(Palette::SURFACE_SUBTLE)
@@ -1536,6 +1538,7 @@ impl FastSearchApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     self.sort_header(ui, "Nama", SortField::Name, col_name_w, Align::LEFT);
+                    self.sort_header(ui, "Jenis", SortField::FileType, col_type_w, Align::LEFT);
                     self.sort_header(ui, "Lokasi", SortField::Path, col_path_w, Align::LEFT);
                     self.sort_header(ui, "Ukuran", SortField::Size, col_size_w, Align::RIGHT);
                     self.sort_header(ui, "Diubah", SortField::Modified, col_mod_w, Align::RIGHT);
@@ -1638,20 +1641,11 @@ impl FastSearchApp {
                         let cy = rect.center().y;
                         let x0 = rect.left() + 14.0;
 
-                        let cat_color = match item.category {
-                            FileCategory::Folder => Palette::FOLDER,
-                            FileCategory::Image => Palette::IMAGE,
-                            FileCategory::Video => Palette::VIDEO,
-                            FileCategory::Audio => Palette::AUDIO,
-                            FileCategory::Document => Palette::DOC,
-                            FileCategory::Code => Palette::CODE,
-                            FileCategory::Archive => Palette::ARCHIVE,
-                            _ => Palette::INK_MUTED,
-                        };
+                        let badge_accent = file_type_accent(item.ext(), item.category);
                         p.rect_filled(
                             Rect::from_center_size(egui::pos2(x0 + 5.0, cy), vec2(8.0, 8.0)),
                             Rounding::same(2.0),
-                            cat_color,
+                            badge_accent,
                         );
                         let mut text_x = x0 + 16.0;
                         if is_pinned {
@@ -1692,7 +1686,57 @@ impl FastSearchApp {
                             },
                         );
 
-                        let mut path_x = x0 + col_name_w;
+                        let type_x = x0 + col_name_w;
+                        let type_label = item.type_label();
+                        let type_clip = Rect::from_min_max(
+                            egui::pos2(type_x, rect.top()),
+                            egui::pos2(type_x + col_type_w - 8.0, rect.bottom()),
+                        );
+                        let (pill_bg, pill_stroke, pill_fg) = if badge_accent == Palette::INK_MUTED
+                        {
+                            (Palette::PILL_BG, Palette::BORDER, Palette::INK_SECONDARY)
+                        } else {
+                            let bg = Color32::from_rgba_unmultiplied(
+                                badge_accent.r(),
+                                badge_accent.g(),
+                                badge_accent.b(),
+                                24,
+                            );
+                            let st = Color32::from_rgba_unmultiplied(
+                                badge_accent.r(),
+                                badge_accent.g(),
+                                badge_accent.b(),
+                                68,
+                            );
+                            // Darken slightly for crisp contrast on light background
+                            let fg = Color32::from_rgb(
+                                ((badge_accent.r() as u16 * 3) / 4) as u8,
+                                ((badge_accent.g() as u16 * 3) / 4) as u8,
+                                ((badge_accent.b() as u16 * 3) / 4) as u8,
+                            );
+                            (bg, st, fg)
+                        };
+                        let type_font = egui::FontId::proportional(10.6);
+                        let galley = p.layout_no_wrap(type_label.into_owned(), type_font, pill_fg);
+                        let pill_w = (galley.size().x + 12.0).min(col_type_w - 10.0);
+                        let pill_r = Rect::from_min_size(
+                            egui::pos2(type_x, cy - 9.0),
+                            vec2(pill_w, 18.0),
+                        );
+                        let tp = p.with_clip_rect(type_clip);
+                        tp.rect(
+                            pill_r,
+                            Rounding::same(5.0),
+                            pill_bg,
+                            Stroke::new(0.75_f32, pill_stroke),
+                        );
+                        let text_pos = egui::pos2(
+                            pill_r.left() + 6.0,
+                            cy - galley.size().y * 0.5,
+                        );
+                        tp.galley(text_pos, galley, pill_fg);
+
+                        let mut path_x = x0 + col_name_w + col_type_w;
                         if !item.is_online {
                             let badge_r = Rect::from_min_size(
                                 egui::pos2(path_x, cy - 7.5),
@@ -1710,7 +1754,7 @@ impl FastSearchApp {
                         }
                         let path_clip = Rect::from_min_max(
                             egui::pos2(path_x, rect.top()),
-                            egui::pos2(x0 + col_name_w + col_path_w - 8.0, rect.bottom()),
+                            egui::pos2(x0 + col_name_w + col_type_w + col_path_w - 8.0, rect.bottom()),
                         );
                         p.with_clip_rect(path_clip).text(
                             egui::pos2(path_x, cy),
@@ -1720,14 +1764,14 @@ impl FastSearchApp {
                             Palette::INK_SECONDARY,
                         );
 
-                        let sz_txt = if item.is_dir {
-                            "Folder".to_string()
-                        } else if item.size == 0 && item.modified_secs <= 0 {
+                        let sz_txt = if item.is_dir || (item.size == 0 && item.modified_secs <= 0)
+                        {
                             "-".to_string()
                         } else {
                             format_bytes(item.size)
                         };
-                        let size_right = x0 + col_name_w + col_path_w + col_size_w - 4.0;
+                        let size_right =
+                            x0 + col_name_w + col_type_w + col_path_w + col_size_w - 4.0;
                         p.text(
                             egui::pos2(size_right, cy),
                             egui::Align2::RIGHT_CENTER,
@@ -1736,7 +1780,13 @@ impl FastSearchApp {
                             Palette::INK_SECONDARY,
                         );
 
-                        let mod_right = x0 + col_name_w + col_path_w + col_size_w + col_mod_w - 4.0;
+                        let mod_right = x0
+                            + col_name_w
+                            + col_type_w
+                            + col_path_w
+                            + col_size_w
+                            + col_mod_w
+                            - 4.0;
                         p.text(
                             egui::pos2(mod_right, cy),
                             egui::Align2::RIGHT_CENTER,
@@ -2513,22 +2563,20 @@ impl FastSearchApp {
             .num_columns(2)
             .spacing([12.0, 5.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("Tipe").size(11.5).color(Palette::INK_MUTED));
-                ui.label(
-                    RichText::new(if selected.is_dir {
-                        "Folder".to_string()
-                    } else if ext.is_empty() {
-                        selected.category.label().to_string()
+                ui.label(RichText::new("Jenis").size(11.5).color(Palette::INK_MUTED));
+                let detail_type = {
+                    let lbl = selected.type_label();
+                    if selected.is_dir || ext.is_empty() || lbl.contains('·') {
+                        lbl.into_owned()
                     } else {
-                        format!(
-                            "{} (.{})",
-                            selected.category.label(),
-                            ext.to_uppercase()
-                        )
-                    })
-                    .size(11.5)
-                    .strong()
-                    .color(Palette::INK),
+                        format!("{} ({})", selected.category.label(), lbl)
+                    }
+                };
+                ui.label(
+                    RichText::new(detail_type)
+                        .size(11.5)
+                        .strong()
+                        .color(Palette::INK),
                 );
                 ui.end_row();
 
@@ -2909,6 +2957,55 @@ impl FastSearchApp {
                 });
             });
         self.settings_open = open;
+    }
+}
+
+/// Distinct semantic accent color per iconic file format (PDF red, Word blue, Excel green,
+/// PowerPoint orange, Visio indigo) falling back to category palette colors.
+fn file_type_accent(ext: &str, category: FileCategory) -> Color32 {
+    if ext.eq_ignore_ascii_case("pdf") {
+        return Color32::from_rgb(220, 38, 38); // PDF crimson
+    }
+    if ext.eq_ignore_ascii_case("doc")
+        || ext.eq_ignore_ascii_case("docx")
+        || ext.eq_ignore_ascii_case("rtf")
+        || ext.eq_ignore_ascii_case("odt")
+    {
+        return Color32::from_rgb(37, 99, 235); // Word blue
+    }
+    if ext.eq_ignore_ascii_case("xls")
+        || ext.eq_ignore_ascii_case("xlsx")
+        || ext.eq_ignore_ascii_case("xlsm")
+        || ext.eq_ignore_ascii_case("xlsb")
+        || ext.eq_ignore_ascii_case("csv")
+        || ext.eq_ignore_ascii_case("ods")
+    {
+        return Color32::from_rgb(22, 163, 74); // Excel emerald
+    }
+    if ext.eq_ignore_ascii_case("ppt")
+        || ext.eq_ignore_ascii_case("pptx")
+        || ext.eq_ignore_ascii_case("odp")
+    {
+        return Color32::from_rgb(234, 88, 12); // PowerPoint orange
+    }
+    if ext.eq_ignore_ascii_case("vsd")
+        || ext.eq_ignore_ascii_case("vsdx")
+        || ext.eq_ignore_ascii_case("vss")
+        || ext.eq_ignore_ascii_case("vssx")
+        || ext.eq_ignore_ascii_case("vst")
+        || ext.eq_ignore_ascii_case("vstx")
+    {
+        return Color32::from_rgb(79, 70, 229); // Visio indigo
+    }
+    match category {
+        FileCategory::Folder => Palette::FOLDER,
+        FileCategory::Image => Palette::IMAGE,
+        FileCategory::Video => Palette::VIDEO,
+        FileCategory::Audio => Palette::AUDIO,
+        FileCategory::Document => Palette::DOC,
+        FileCategory::Code => Palette::CODE,
+        FileCategory::Archive => Palette::ARCHIVE,
+        _ => Palette::INK_MUTED,
     }
 }
 

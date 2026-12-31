@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><strong>⬇ Download v1.0.0 (.exe, ~7 MB)</strong></a>
+  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><strong>⬇ Download v1.0.2 (.exe, ~7 MB)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-all-rounder-preview-pane">Preview Pane</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -51,7 +51,7 @@ Windows Explorer frequently freezes (*Not Responding*) when searching large driv
 
 ## Windows Explorer vs Fast Search
 
-| Capability | Windows Explorer | Fast Search `v1.0.0` |
+| Capability | Windows Explorer | Fast Search `v1.0.2` |
 |---|---|---|
 | **Search Speed** | Slow; frequently hangs (*Not Responding*) | **< 1 ms** parallel in-RAM search |
 | **Side Preview Pane** | Freezes UI on large PDFs, videos, or logs | **100% Async All-Rounder** — live Video/Audio playback, multi-page PDF, Office docs, ZIP inspector, images, code &amp; folders |

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// High-level semantic category for quick filter chips & vector icons.
 #[repr(u8)]
@@ -400,6 +401,131 @@ impl DisplayEntry {
             self.name.rsplit_once('.').map(|(_, e)| e).unwrap_or("")
         }
     }
+
+    #[inline]
+    pub fn type_label(&self) -> Cow<'static, str> {
+        format_file_type(self.ext(), self.is_dir)
+    }
+}
+
+/// Human-readable file type label for table badges and inspector details.
+pub fn format_file_type(ext: &str, is_dir: bool) -> Cow<'static, str> {
+    if is_dir {
+        return Cow::Borrowed("Folder");
+    }
+    let clean = ext.trim();
+    if clean.is_empty() {
+        return Cow::Borrowed("File");
+    }
+    let lower = clean.to_ascii_lowercase();
+    let known: Option<&'static str> = match lower.as_str() {
+        // Microsoft Office & Spreadsheets
+        "xlsx" => Some("Excel · XLSX"),
+        "xls" => Some("Excel · XLS"),
+        "xlsm" => Some("Excel · XLSM"),
+        "xlsb" => Some("Excel · XLSB"),
+        "ods" => Some("Calc · ODS"),
+        "csv" => Some("CSV"),
+        "docx" => Some("Word · DOCX"),
+        "doc" => Some("Word · DOC"),
+        "rtf" => Some("Word · RTF"),
+        "odt" => Some("Writer · ODT"),
+        "pptx" => Some("PPT · PPTX"),
+        "ppt" => Some("PPT · PPT"),
+        "odp" => Some("Slides · ODP"),
+        "vsdx" => Some("Visio · VSDX"),
+        "vsd" => Some("Visio · VSD"),
+        "vssx" | "vss" => Some("Visio · VSS"),
+        "vstx" | "vst" => Some("Visio · VST"),
+        // Common Documents
+        "pdf" => Some("PDF"),
+        "txt" => Some("TXT"),
+        "md" | "markdown" => Some("Markdown"),
+        "epub" => Some("EPUB"),
+        // Images & Design
+        "png" => Some("PNG"),
+        "jpg" | "jpeg" => Some("JPG"),
+        "webp" => Some("WebP"),
+        "gif" => Some("GIF"),
+        "svg" => Some("SVG"),
+        "bmp" => Some("BMP"),
+        "ico" => Some("ICO"),
+        "tif" | "tiff" => Some("TIFF"),
+        "heic" => Some("HEIC"),
+        "raw" => Some("RAW"),
+        "psd" => Some("Photoshop"),
+        "ai" => Some("Illustrator"),
+        "fig" => Some("Figma"),
+        // Video & Audio
+        "mp4" => Some("MP4"),
+        "mkv" => Some("MKV"),
+        "mov" => Some("MOV"),
+        "avi" => Some("AVI"),
+        "webm" => Some("WebM"),
+        "m4v" => Some("M4V"),
+        "wmv" => Some("WMV"),
+        "flv" => Some("FLV"),
+        "3gp" => Some("3GP"),
+        "mp3" => Some("MP3"),
+        "wav" => Some("WAV"),
+        "flac" => Some("FLAC"),
+        "aac" => Some("AAC"),
+        "m4a" => Some("M4A"),
+        "ogg" => Some("OGG"),
+        "wma" => Some("WMA"),
+        "opus" => Some("OPUS"),
+        // Archives
+        "zip" => Some("ZIP"),
+        "rar" => Some("RAR"),
+        "7z" => Some("7Z"),
+        "tar" => Some("TAR"),
+        "gz" => Some("GZ"),
+        "bz2" => Some("BZ2"),
+        "xz" => Some("XZ"),
+        "iso" => Some("ISO"),
+        "cab" => Some("CAB"),
+        // Code & Config
+        "rs" => Some("Rust · RS"),
+        "py" => Some("Python · PY"),
+        "js" | "mjs" | "cjs" => Some("JS"),
+        "ts" | "tsx" => Some("TS"),
+        "jsx" => Some("JSX"),
+        "java" => Some("Java"),
+        "go" => Some("Go"),
+        "php" => Some("PHP"),
+        "c" => Some("C"),
+        "cpp" | "cc" | "cxx" => Some("C++"),
+        "cs" => Some("C#"),
+        "html" | "htm" => Some("HTML"),
+        "css" | "scss" => Some("CSS"),
+        "json" => Some("JSON"),
+        "yaml" | "yml" => Some("YAML"),
+        "toml" => Some("TOML"),
+        "xml" => Some("XML"),
+        "sql" => Some("SQL"),
+        "sh" => Some("Shell"),
+        "ini" | "cfg" => Some("Config"),
+        "log" => Some("LOG"),
+        "env" => Some("ENV"),
+        // Executables / System
+        "exe" => Some("App · EXE"),
+        "msi" => Some("Installer"),
+        "dll" => Some("DLL"),
+        "bat" | "cmd" => Some("Script · BAT"),
+        "ps1" => Some("PowerShell"),
+        "lnk" => Some("Shortcut"),
+        _ => None,
+    };
+    if let Some(lbl) = known {
+        return Cow::Borrowed(lbl);
+    }
+    let up = clean.to_ascii_uppercase();
+    if up.chars().count() > 10 {
+        let prefix: String = up.chars().take(9).collect();
+        Cow::Owned(format!("{}…", prefix))
+    } else {
+        Cow::Owned(up)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,6 +586,7 @@ pub const CACHE_SCHEMA_VERSION: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortField {
     Name,
+    FileType,
     Path,
     Size,
     Modified,
@@ -573,5 +700,22 @@ mod tests {
         assert_eq!(unpack_size(pack_size(500 * 1024 * 1024)), 500 * 1024 * 1024);
         let five_gb = 5u64 * 1024 * 1024 * 1024;
         assert_eq!(unpack_size(pack_size(five_gb)), five_gb);
+    }
+
+    #[test]
+    fn format_file_type_labels_common_formats() {
+        assert_eq!(format_file_type("", true), "Folder");
+        assert_eq!(format_file_type("xlsx", false), "Excel · XLSX");
+        assert_eq!(format_file_type("DOCX", false), "Word · DOCX");
+        assert_eq!(format_file_type("pdf", false), "PDF");
+        assert_eq!(format_file_type("png", false), "PNG");
+        assert_eq!(format_file_type("jpeg", false), "JPG");
+        assert_eq!(format_file_type("vsdx", false), "Visio · VSDX");
+        assert_eq!(format_file_type("dwg", false), "DWG");
+        assert_eq!(format_file_type("", false), "File");
+        // Verify long non-ASCII extensions truncate safely on UTF-8 char boundaries
+        let long_unicode = format_file_type("dokumen_äöü_panjang", false);
+        assert!(long_unicode.ends_with('…'));
+        assert_eq!(long_unicode.chars().count(), 10);
     }
 }

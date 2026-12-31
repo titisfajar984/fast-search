@@ -106,7 +106,7 @@ pub fn export_results_csv(items: &[DisplayEntry]) -> Result<PathBuf, String> {
     // UTF-8 BOM so Microsoft Excel detects UTF-8 automatically
     w.write_all(&[0xEF, 0xBB, 0xBF])
         .map_err(|e| format!("Gagal menulis CSV: {}", e))?;
-    writeln!(w, "Nama,Lokasi,Path Lengkap,Kategori,Ukuran (Bytes),Ukuran,Diubah,Status")
+    writeln!(w, "Nama,Jenis,Lokasi,Path Lengkap,Kategori,Ukuran (Bytes),Ukuran,Diubah,Status")
         .map_err(|e| format!("Gagal menulis header CSV: {}", e))?;
 
     for item in items {
@@ -116,10 +116,12 @@ pub fn export_results_csv(items: &[DisplayEntry]) -> Result<PathBuf, String> {
             format_bytes(item.size)
         };
         let status = if item.is_online { "Online" } else { "Offline" };
+        let file_type = item.type_label();
         writeln!(
             w,
-            "{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{}",
             csv_escape(&item.name),
+            csv_escape(&file_type),
             csv_escape(&item.parent_dir),
             csv_escape(&item.path),
             csv_escape(item.category.label()),
@@ -161,8 +163,9 @@ pub fn export_results_txt(items: &[DisplayEntry]) -> Result<PathBuf, String> {
         let off = if item.is_online { "" } else { " [OFFLINE]" };
         writeln!(
             w,
-            "{:>4}. {} | {} | {}{}",
+            "{:>4}. [{}] {} | {} | {}{}",
             i + 1,
+            item.type_label(),
             item.path,
             sz,
             format_timestamp(item.modified_secs),
