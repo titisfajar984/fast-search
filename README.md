@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><strong>⬇ Download v1.0.2 (.exe, ~7 MB)</strong></a>
+  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><strong>⬇ Download v1.0.3 (.exe, ~7 MB)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-all-rounder-preview-pane">Preview Pane</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -51,7 +51,7 @@ Windows Explorer frequently freezes (*Not Responding*) when searching large driv
 
 ## Windows Explorer vs Fast Search
 
-| Capability | Windows Explorer | Fast Search `v1.0.2` |
+| Capability | Windows Explorer | Fast Search `v1.0.3` |
 |---|---|---|
 | **Search Speed** | Slow; frequently hangs (*Not Responding*) | **< 1 ms** parallel in-RAM search |
 | **Side Preview Pane** | Freezes UI on large PDFs, videos, or logs | **100% Async All-Rounder** — live Video/Audio playback, multi-page PDF, Office docs, ZIP inspector, images, code &amp; folders |
@@ -82,6 +82,7 @@ All previews run asynchronously on dedicated low-priority worker threads with in
 
 ## 🧹 Storage Cleanup & Utilities
 
+- **Bilingual App UI (`ID` / `EN`)** — Switch the entire desktop interface live between **Bahasa Indonesia** and **English** with 1 click from the top bar or Settings.
 - **Collapsible Sub-Category Filters & Sortable Type Badges** — Expand sidebar categories (*Document → PDF, Word, Excel/CSV, PowerPoint, Visio*, plus Images, Videos & Archives) and sort results by color-coded file type (`Excel · XLSX`, `Word · DOCX`, `PDF`, `PNG`, `JPG`, `Visio`, etc.).
 - **Largest Files (1 Click)** — Instantly rank the biggest files across your entire laptop or any single drive to reclaim SSD/HDD space fast.
 - **Duplicate Finder (2-Pass Low-RAM)** — Detects duplicate files (identical name &amp; size) in milliseconds, marks them with `2x` / `3x` badges, and shows total reclaimable storage.

@@ -1,6 +1,48 @@
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
+/// Supported application UI languages (persisted in `config.json`, instant live switching).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    Id,
+    En,
+}
+
+impl Language {
+    #[inline]
+    pub const fn t<'a>(self, id: &'a str, en: &'a str) -> &'a str {
+        match self {
+            Self::Id => id,
+            Self::En => en,
+        }
+    }
+
+    #[inline]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Id => "ID",
+            Self::En => "EN",
+        }
+    }
+
+    #[inline]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Id => "Bahasa Indonesia",
+            Self::En => "English",
+        }
+    }
+
+    #[inline]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Id => Self::En,
+            Self::En => Self::Id,
+        }
+    }
+}
+
 /// High-level semantic category for quick filter chips & vector icons.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -153,24 +195,32 @@ impl FileCategory {
         Self::Other
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "Semua",
-            Self::Folder => "Folder",
-            Self::Document => "Dokumen",
-            Self::Image => "Gambar",
-            Self::Video => "Video",
-            Self::Audio => "Audio",
-            Self::Archive => "Arsip",
-            Self::Code => "Kode",
-            Self::Other => "Lainnya",
+    pub fn label_in(self, lang: Language) -> &'static str {
+        match (self, lang) {
+            (Self::All, Language::Id) => "Semua",
+            (Self::All, Language::En) => "All",
+            (Self::Folder, Language::Id) => "Folder",
+            (Self::Folder, Language::En) => "Folders",
+            (Self::Document, Language::Id) => "Dokumen",
+            (Self::Document, Language::En) => "Documents",
+            (Self::Image, Language::Id) => "Gambar",
+            (Self::Image, Language::En) => "Images",
+            (Self::Video, Language::Id) => "Video",
+            (Self::Video, Language::En) => "Videos",
+            (Self::Audio, _) => "Audio",
+            (Self::Archive, Language::Id) => "Arsip",
+            (Self::Archive, Language::En) => "Archives",
+            (Self::Code, Language::Id) => "Kode",
+            (Self::Code, Language::En) => "Code",
+            (Self::Other, Language::Id) => "Lainnya",
+            (Self::Other, Language::En) => "Other",
         }
     }
 
     /// Sub-category extension presets shown in collapsible sidebar dropdowns.
-    pub fn subfilters(self) -> &'static [(&'static str, &'static [&'static str])] {
-        match self {
-            Self::Document => &[
+    pub fn subfilters_in(self, lang: Language) -> &'static [(&'static str, &'static [&'static str])] {
+        match (self, lang) {
+            (Self::Document, Language::Id) => &[
                 ("PDF", &["pdf"]),
                 ("Word", &["doc", "docx", "rtf", "odt"]),
                 ("Excel / CSV", &["xls", "xlsx", "xlsm", "csv", "ods"]),
@@ -178,16 +228,35 @@ impl FileCategory {
                 ("Visio", &["vsd", "vsdx", "vss", "vssx", "vst", "vstx"]),
                 ("Teks / Catatan", &["txt", "md", "epub"]),
             ],
-            Self::Image => &[
+            (Self::Document, Language::En) => &[
+                ("PDF", &["pdf"]),
+                ("Word", &["doc", "docx", "rtf", "odt"]),
+                ("Excel / CSV", &["xls", "xlsx", "xlsm", "csv", "ods"]),
+                ("PowerPoint", &["ppt", "pptx", "odp"]),
+                ("Visio", &["vsd", "vsdx", "vss", "vssx", "vst", "vstx"]),
+                ("Text / Notes", &["txt", "md", "epub"]),
+            ],
+            (Self::Image, Language::Id) => &[
                 ("PNG / JPG / WebP", &["png", "jpg", "jpeg", "webp"]),
                 ("Desain (PSD / AI / SVG)", &["psd", "ai", "svg"]),
-                ("GIF / RAW / Lainnya", &["gif", "bmp", "ico", "tif", "tiff", "heic", "raw"]),
+                (
+                    "GIF / RAW / Lainnya",
+                    &["gif", "bmp", "ico", "tif", "tiff", "heic", "raw"],
+                ),
             ],
-            Self::Video => &[
+            (Self::Image, Language::En) => &[
+                ("PNG / JPG / WebP", &["png", "jpg", "jpeg", "webp"]),
+                ("Design (PSD / AI / SVG)", &["psd", "ai", "svg"]),
+                (
+                    "GIF / RAW / Other",
+                    &["gif", "bmp", "ico", "tif", "tiff", "heic", "raw"],
+                ),
+            ],
+            (Self::Video, _) => &[
                 ("MP4 / MOV", &["mp4", "mov", "m4v"]),
                 ("MKV / AVI / WebM", &["mkv", "avi", "webm", "wmv", "flv"]),
             ],
-            Self::Archive => &[
+            (Self::Archive, _) => &[
                 ("ZIP", &["zip"]),
                 ("RAR / 7Z", &["rar", "7z"]),
                 ("ISO / TAR / GZ", &["iso", "tar", "gz", "bz2", "xz"]),
@@ -600,6 +669,7 @@ pub struct AppConfig {
     pub preview_open: bool,
     pub fuzzy_search: bool,
     pub minimize_to_tray: bool,
+    pub language: Language,
     pub pinned_paths: Vec<String>,
     pub recent_searches: Vec<String>,
 }
@@ -629,6 +699,7 @@ impl Default for AppConfig {
             preview_open: true,
             fuzzy_search: true,
             minimize_to_tray: false,
+            language: Language::Id,
             pinned_paths: Vec::new(),
             recent_searches: Vec::new(),
         }
@@ -717,5 +788,15 @@ mod tests {
         let long_unicode = format_file_type("dokumen_äöü_panjang", false);
         assert!(long_unicode.ends_with('…'));
         assert_eq!(long_unicode.chars().count(), 10);
+    }
+
+    #[test]
+    fn language_config_backwards_compatible_and_switches() {
+        let legacy_json = r#"{"fuzzy_search":true,"preview_open":false}"#;
+        let parsed: AppConfig = serde_json::from_str(legacy_json).expect("legacy config parses");
+        assert_eq!(parsed.language, Language::Id);
+        assert_eq!(parsed.language.toggle(), Language::En);
+        assert_eq!(FileCategory::Document.label_in(Language::Id), "Dokumen");
+        assert_eq!(FileCategory::Document.label_in(Language::En), "Documents");
     }
 }

@@ -1,11 +1,11 @@
 {
-    "version": "1.0.2",
+    "version": "1.0.3",
     "description": "All-rounder offline Windows file search in Rust (40-70 MB RAM) — instant search, live video/audio/multi-page PDF/Office/ZIP preview, largest & duplicate file finder, and offline external drive index.",
     "homepage": "https://github.com/titisfajar984/fast-search",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/titisfajar984/fast-search/releases/download/v1.0.2/fast-search.exe"
+            "url": "https://github.com/titisfajar984/fast-search/releases/download/v1.0.3/fast-search.exe"
         }
     },
     "bin": "fast-search.exe",

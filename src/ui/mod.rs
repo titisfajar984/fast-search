@@ -6,9 +6,9 @@ use crate::indexer::{cache, start_background_indexer, IndexCommand, IndexStore};
 use crate::media::format_media_time;
 use crate::model::{
     format_bytes, format_timestamp, trim_process_memory, AppConfig, DisplayEntry, DriveInfo,
-    FileCategory, IndexMethod, SortField, ViewMode,
+    FileCategory, IndexMethod, Language, SortField, ViewMode,
 };
-use crate::preview::{PreviewContent, PreviewController};
+use crate::preview::{ImageCaption, PreviewContent, PreviewController};
 use crate::search::{execute_search, SearchOptions};
 use crate::tray::{SystemAction, SystemIntegration};
 use crate::ui::theme::Palette;
@@ -34,7 +34,7 @@ pub struct FastSearchApp {
     view_mode: ViewMode,
     chip_category: FileCategory,
     expanded_category: Option<FileCategory>,
-    selected_subfilter: Option<(&'static str, &'static [&'static str])>,
+    selected_subfilter: Option<&'static [&'static str]>,
     pinned_only: bool,
     selected_drive: Option<char>,
     sort_field: SortField,
@@ -88,7 +88,7 @@ impl FastSearchApp {
 
         let logo_texture = load_logo_texture(&cc.egui_ctx);
         let preview = PreviewController::new(cc.egui_ctx.clone());
-        let sys = SystemIntegration::init(cc.egui_ctx.clone());
+        let sys = SystemIntegration::init(cc.egui_ctx.clone(), config.language);
 
         Self {
             store,
@@ -130,9 +130,34 @@ impl FastSearchApp {
         }
     }
 
+    #[inline]
+    fn lang(&self) -> Language {
+        self.config.language
+    }
+
+    fn set_language(&mut self, lang: Language) {
+        if self.config.language != lang {
+            self.config.language = lang;
+            cache::save_config(&self.config);
+            self.set_toast(lang.t(
+                "Bahasa diubah ke Bahasa Indonesia",
+                "Language switched to English",
+            ));
+        }
+    }
+
+    fn active_subfilter_label(&self) -> Option<&'static str> {
+        let wanted = self.selected_subfilter?;
+        self.chip_category
+            .subfilters_in(self.lang())
+            .iter()
+            .find(|(_, exts)| *exts == wanted)
+            .map(|(lbl, _)| *lbl)
+    }
+
     fn run_search_now(&mut self) {
         let search_out = if let Ok(store) = self.store.read() {
-            let sub_exts = self.selected_subfilter.map(|(_, exts)| exts).unwrap_or(&[]);
+            let sub_exts = self.selected_subfilter.unwrap_or(&[]);
             let opts = SearchOptions {
                 raw_query: &self.query,
                 view_mode: self.view_mode,
@@ -186,14 +211,15 @@ impl FastSearchApp {
     }
 
     fn toggle_pin(&mut self, path: &str) {
+        let lang = self.lang();
         if self.pinned_set.contains(path) {
             self.pinned_set.remove(path);
             self.config.pinned_paths.retain(|p| p != path);
-            self.set_toast("Dilepas dari Pin");
+            self.set_toast(lang.t("Dilepas dari Pin", "Removed from Pins"));
         } else {
             self.pinned_set.insert(path.to_string());
             self.config.pinned_paths.push(path.to_string());
-            self.set_toast("Ditambahkan ke Pin");
+            self.set_toast(lang.t("Ditambahkan ke Pin", "Added to Pins"));
         }
         cache::save_config(&self.config);
         if self.pinned_only {
@@ -218,7 +244,11 @@ impl FastSearchApp {
 
     fn open_file(&mut self, path: &str, is_online: bool) {
         if !is_online {
-            self.set_toast("Drive sedang offline. Colokkan drive eksternal untuk membuka file.");
+            let msg = self.lang().t(
+                "Drive sedang offline. Colokkan drive eksternal untuk membuka file.",
+                "Drive is offline. Plug in the external drive to open this file.",
+            );
+            self.set_toast(msg);
             return;
         }
         self.record_recent_search();
@@ -249,7 +279,11 @@ impl FastSearchApp {
 
     fn reveal_in_explorer(&mut self, path: &str, is_online: bool) {
         if !is_online {
-            self.set_toast("Drive sedang offline. Colokkan drive eksternal untuk membuka folder.");
+            let msg = self.lang().t(
+                "Drive sedang offline. Colokkan drive eksternal untuk membuka folder.",
+                "Drive is offline. Plug in the external drive to open this folder.",
+            );
+            self.set_toast(msg);
             return;
         }
         self.record_recent_search();
@@ -267,7 +301,11 @@ impl FastSearchApp {
 
     fn start_rename(&mut self, path: &str, current_name: &str, is_online: bool) {
         if !is_online {
-            self.set_toast("Drive sedang offline — tidak dapat mengubah nama.");
+            let msg = self.lang().t(
+                "Drive sedang offline — tidak dapat mengubah nama.",
+                "Drive is offline — cannot rename.",
+            );
+            self.set_toast(msg);
             return;
         }
         self.rename_dialog = Some((path.to_string(), current_name.to_string(), None));
@@ -275,21 +313,26 @@ impl FastSearchApp {
 
     fn start_delete(&mut self, path: &str, name: &str, is_online: bool) {
         if !is_online {
-            self.set_toast("Drive sedang offline — tidak dapat menghapus file.");
+            let msg = self.lang().t(
+                "Drive sedang offline — tidak dapat menghapus file.",
+                "Drive is offline — cannot delete file.",
+            );
+            self.set_toast(msg);
             return;
         }
         self.confirm_delete_path = Some((path.to_string(), name.to_string()));
     }
 
     fn execute_export(&mut self, as_csv: bool) {
+        let lang = self.lang();
         if self.results.is_empty() {
-            self.set_toast("Tidak ada hasil untuk di-export.");
+            self.set_toast(lang.t("Tidak ada hasil untuk di-export.", "No results to export."));
             return;
         }
         let res = if as_csv {
-            export_results_csv(&self.results)
+            export_results_csv(&self.results, lang)
         } else {
-            export_results_txt(&self.results)
+            export_results_txt(&self.results, lang)
         };
         match res {
             Ok(out_path) => {
@@ -298,7 +341,10 @@ impl FastSearchApp {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| p_str.clone());
-                self.set_toast(format!("Berhasil export: {}", fname));
+                self.set_toast(match lang {
+                    Language::Id => format!("Berhasil export: {}", fname),
+                    Language::En => format!("Exported: {}", fname),
+                });
                 self.reveal_in_explorer(&p_str, true);
             }
             Err(e) => self.set_toast(e),
@@ -445,7 +491,10 @@ impl FastSearchApp {
             {
                 if let Some(item) = self.selected_idx.and_then(|i| self.results.get(i)) {
                     let p = item.path.clone();
-                    self.copy_text(&p, "Path disalin ke clipboard");
+                    let toast = self
+                        .lang()
+                        .t("Path disalin ke clipboard", "Path copied to clipboard");
+                    self.copy_text(&p, toast);
                 }
             }
         }
@@ -566,6 +615,7 @@ fn card_frame() -> Frame {
 
 impl FastSearchApp {
     fn render_sidebar(&mut self, ui: &mut egui::Ui, drives: &[DriveInfo]) {
+        let lang = self.lang();
         ui.horizontal(|ui| {
             if let Some(ref tex) = self.logo_texture {
                 ui.add(
@@ -582,7 +632,7 @@ impl FastSearchApp {
                         .color(Palette::INK),
                 );
                 ui.label(
-                    RichText::new("v1.0.2")
+                    RichText::new("v1.0.3")
                         .size(10.5)
                         .color(Palette::INK_MUTED),
                 );
@@ -612,7 +662,7 @@ impl FastSearchApp {
                 ];
 
                 for cat in categories {
-                    let subfilters = cat.subfilters();
+                    let subfilters = cat.subfilters_in(lang);
                     let has_children = !subfilters.is_empty();
                     let is_expanded =
                         !self.sidebar_collapsed && self.expanded_category == Some(cat);
@@ -628,7 +678,7 @@ impl FastSearchApp {
                     if self.sidebar_nav_item(
                         ui,
                         cat,
-                        cat.label(),
+                        cat.label_in(lang),
                         active || parent_has_active_child,
                         None,
                         if has_children { Some(is_expanded) } else { None },
@@ -660,7 +710,7 @@ impl FastSearchApp {
                             let sub_active = self.view_mode == ViewMode::Search
                                 && !self.pinned_only
                                 && self.chip_category == cat
-                                && self.selected_subfilter.map(|(l, _)| l) == Some(sub_label);
+                                && self.selected_subfilter == Some(sub_exts);
                             if self.sidebar_sub_item(ui, sub_label, sub_active) {
                                 self.view_mode = ViewMode::Search;
                                 self.pinned_only = false;
@@ -668,7 +718,7 @@ impl FastSearchApp {
                                 if sub_active {
                                     self.selected_subfilter = None;
                                 } else {
-                                    self.selected_subfilter = Some((sub_label, sub_exts));
+                                    self.selected_subfilter = Some(sub_exts);
                                 }
                                 self.search_dirty = true;
                             }
@@ -685,7 +735,7 @@ impl FastSearchApp {
                 if self.sidebar_nav_item(
                     ui,
                     FileCategory::Other,
-                    "Pin / Favorit",
+                    lang.t("Pin / Favorit", "Pinned / Favorites"),
                     self.view_mode == ViewMode::Search && self.pinned_only,
                     pin_badge,
                     None,
@@ -696,13 +746,13 @@ impl FastSearchApp {
                     self.search_dirty = true;
                 }
 
-                // Stage 5 — PEMBERSIH / ALAT Section
+                // Stage 5 — CLEANUP / UTILITIES Section
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(6.0);
                 if !self.sidebar_collapsed {
                     ui.label(
-                        RichText::new("PEMBERSIH")
+                        RichText::new(lang.t("PEMBERSIH", "CLEANUP"))
                             .size(10.0)
                             .strong()
                             .color(Palette::INK_MUTED),
@@ -712,7 +762,7 @@ impl FastSearchApp {
 
                 if self.sidebar_tool_item(
                     ui,
-                    "File Terbesar",
+                    lang.t("File Terbesar", "Largest Files"),
                     self.view_mode == ViewMode::LargestFiles,
                     true,
                 ) {
@@ -727,7 +777,7 @@ impl FastSearchApp {
 
                 if self.sidebar_tool_item(
                     ui,
-                    "Cari Duplikat",
+                    lang.t("Cari Duplikat", "Duplicate Finder"),
                     self.view_mode == ViewMode::Duplicates,
                     false,
                 ) {
@@ -757,7 +807,7 @@ impl FastSearchApp {
                                 && ui
                                     .add(
                                         Button::new(
-                                            RichText::new("Semua")
+                                            RichText::new(lang.t("Semua", "All"))
                                                 .size(10.5)
                                                 .color(Palette::LIME_DARK)
                                                 .strong(),
@@ -787,7 +837,7 @@ impl FastSearchApp {
             let collapse_lbl = if self.sidebar_collapsed {
                 ">>"
             } else {
-                "<<  Tutup sidebar"
+                lang.t("<<  Tutup sidebar", "<<  Collapse sidebar")
             };
             if ui
                 .add(
@@ -815,23 +865,29 @@ impl FastSearchApp {
                         ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("Pencarian Cepat Aktif")
+                                RichText::new(lang.t("Pencarian Cepat Aktif", "Fast Search Ready"))
                                     .strong()
                                     .size(12.0)
                                     .color(Palette::INK),
                             );
                             ui.label(
                                 RichText::new(if mft_active {
-                                    "Otomatis memantau semua drive real-time."
+                                    lang.t(
+                                        "Otomatis memantau semua drive real-time.",
+                                        "Real-time monitoring across all drives.",
+                                    )
                                 } else {
-                                    "Pantau file baru otomatis • Hemat RAM."
+                                    lang.t(
+                                        "Pantau file baru otomatis • Hemat RAM.",
+                                        "Auto-watching new files • Low RAM.",
+                                    )
                                 })
                                 .size(10.8)
                                 .color(Palette::INK_SECONDARY),
                             );
                             ui.add_space(6.0);
                             let cta = Button::new(
-                                RichText::new("Rescan Semua")
+                                RichText::new(lang.t("Rescan Semua", "Rescan All"))
                                     .size(11.8)
                                     .strong()
                                     .color(Palette::SURFACE),
@@ -844,7 +900,10 @@ impl FastSearchApp {
                                 let _ = self.cmd_tx.send(IndexCommand::RescanAll {
                                     excluded: self.config.excluded_folders.clone(),
                                 });
-                                self.set_toast("Memindai ulang semua drive...");
+                                self.set_toast(lang.t(
+                                    "Memindai ulang semua drive...",
+                                    "Rescanning all drives...",
+                                ));
                             }
                         });
                     });
@@ -1109,7 +1168,10 @@ impl FastSearchApp {
             let right_label = if !d.is_online {
                 ("OFFLINE".to_string(), Palette::AMBER_TEXT)
             } else if d.is_scanning {
-                ("memindai".to_string(), Palette::AMBER_TEXT)
+                (
+                    self.lang().t("memindai", "scanning").to_string(),
+                    Palette::AMBER_TEXT,
+                )
             } else {
                 (format_compact(d.file_count), Palette::INK_SECONDARY)
             };
@@ -1165,18 +1227,33 @@ impl FastSearchApp {
             }
         }
 
-        let tip = format!(
-            "{}\nStatus: {}\nFile: {}\nKapasitas bebas: {} / {}",
-            d.display_name(),
-            if d.is_online {
-                "Online"
-            } else {
-                "Offline (tersimpan di cache)"
-            },
-            format_count(d.file_count),
-            format_bytes(d.free_bytes),
-            format_bytes(d.total_bytes),
-        );
+        let lang = self.lang();
+        let tip = match lang {
+            Language::Id => format!(
+                "{}\nStatus: {}\nFile: {}\nKapasitas bebas: {} / {}",
+                d.display_name(),
+                if d.is_online {
+                    "Online"
+                } else {
+                    "Offline (tersimpan di cache)"
+                },
+                format_count(d.file_count),
+                format_bytes(d.free_bytes),
+                format_bytes(d.total_bytes),
+            ),
+            Language::En => format!(
+                "{}\nStatus: {}\nFiles: {}\nFree space: {} / {}",
+                d.display_name(),
+                if d.is_online {
+                    "Online"
+                } else {
+                    "Offline (cached)"
+                },
+                format_count(d.file_count),
+                format_bytes(d.free_bytes),
+                format_bytes(d.total_bytes),
+            ),
+        };
 
         if resp.on_hover_text(tip).clicked() {
             if self.selected_drive == Some(d.letter) {
@@ -1190,8 +1267,9 @@ impl FastSearchApp {
     }
 
     fn render_top_bar(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
         ui.horizontal(|ui| {
-            let search_w = (ui.available_width() - 340.0).max(190.0);
+            let search_w = (ui.available_width() - 404.0).max(170.0);
             Frame::none()
                 .fill(Palette::SURFACE)
                 .stroke(Stroke::new(1.0_f32, Palette::BORDER))
@@ -1208,7 +1286,10 @@ impl FastSearchApp {
                             TextEdit::singleline(&mut self.query)
                                 .frame(false)
                                 .desired_width(ui.available_width() - 22.0)
-                                .hint_text("Cari file atau folder di seluruh laptop..."),
+                                .hint_text(lang.t(
+                                    "Cari file atau folder di seluruh laptop...",
+                                    "Search files or folders across your PC...",
+                                )),
                         );
                         if self.focus_search_next_frame {
                             resp.request_focus();
@@ -1229,7 +1310,7 @@ impl FastSearchApp {
                                     .frame(false),
                                 )
                                 .on_hover_cursor(CursorIcon::PointingHand)
-                                .on_hover_text("Bersihkan pencarian")
+                                .on_hover_text(lang.t("Bersihkan pencarian", "Clear search"))
                                 .clicked()
                         {
                             self.query.clear();
@@ -1242,11 +1323,15 @@ impl FastSearchApp {
                 // Settings
                 if ui
                     .add(
-                        Button::new(RichText::new("Pengaturan").size(12.0).color(Palette::INK))
-                            .fill(Palette::SURFACE)
-                            .stroke(Stroke::new(1.0_f32, Palette::BORDER))
-                            .rounding(Rounding::same(10.0))
-                            .min_size(vec2(0.0, 34.0)),
+                        Button::new(
+                            RichText::new(lang.t("Pengaturan", "Settings"))
+                                .size(12.0)
+                                .color(Palette::INK),
+                        )
+                        .fill(Palette::SURFACE)
+                        .stroke(Stroke::new(1.0_f32, Palette::BORDER))
+                        .rounding(Rounding::same(10.0))
+                        .min_size(vec2(0.0, 34.0)),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
@@ -1264,10 +1349,35 @@ impl FastSearchApp {
                             .min_size(vec2(32.0, 34.0)),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand)
-                    .on_hover_text("Panduan & Shortcut")
+                    .on_hover_text(lang.t("Panduan & Shortcut", "Guide & Shortcuts"))
                     .clicked()
                 {
                     self.help_open = true;
+                }
+
+                // Instant 1-Click Language Switcher (ID / EN)
+                let lang_tip = lang.t(
+                    "Ganti bahasa ke English (EN)",
+                    "Switch language to Bahasa Indonesia (ID)",
+                );
+                if ui
+                    .add(
+                        Button::new(
+                            RichText::new(lang.code())
+                                .size(11.5)
+                                .strong()
+                                .color(Palette::LIME_DARK),
+                        )
+                        .fill(Palette::LIME_SOFT)
+                        .stroke(Stroke::new(1.0_f32, Palette::LIME))
+                        .rounding(Rounding::same(10.0))
+                        .min_size(vec2(38.0, 34.0)),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(lang_tip)
+                    .clicked()
+                {
+                    self.set_language(lang.toggle());
                 }
 
                 // Preview toggle
@@ -1309,11 +1419,20 @@ impl FastSearchApp {
                 ui.menu_button(
                     RichText::new("Export").size(12.0).color(Palette::INK),
                     |ui| {
-                        if ui.button("Export ke CSV (Excel)").clicked() {
+                        if ui
+                            .button(lang.t("Export ke CSV (Excel)", "Export to CSV (Excel)"))
+                            .clicked()
+                        {
                             do_csv = true;
                             ui.close_menu();
                         }
-                        if ui.button("Export ke TXT (Daftar Teks)").clicked() {
+                        if ui
+                            .button(lang.t(
+                                "Export ke TXT (Daftar Teks)",
+                                "Export to TXT (Plain List)",
+                            ))
+                            .clicked()
+                        {
                             do_txt = true;
                             ui.close_menu();
                         }
@@ -1329,6 +1448,8 @@ impl FastSearchApp {
     }
 
     fn render_overview_strip(&mut self, ui: &mut egui::Ui, drives: &[DriveInfo], total_files: usize) {
+        let lang = self.lang();
+        let active_sub_label = self.active_subfilter_label();
         card_frame()
             .inner_margin(Margin::symmetric(16.0, 12.0))
             .show(ui, |ui| {
@@ -1363,10 +1484,13 @@ impl FastSearchApp {
                                         .inner_margin(Margin::symmetric(6.0, 2.0))
                                         .show(ui, |ui| {
                                             ui.label(
-                                                RichText::new("Mode File Terbesar")
-                                                    .size(11.0)
-                                                    .strong()
-                                                    .color(Palette::AMBER_TEXT),
+                                                RichText::new(lang.t(
+                                                    "Mode File Terbesar",
+                                                    "Largest Files Mode",
+                                                ))
+                                                .size(11.0)
+                                                .strong()
+                                                .color(Palette::AMBER_TEXT),
                                             );
                                         });
                                 }
@@ -1376,20 +1500,28 @@ impl FastSearchApp {
                                         .rounding(Rounding::same(6.0))
                                         .inner_margin(Margin::symmetric(6.0, 2.0))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(format!(
+                                            let dup_txt = match lang {
+                                                Language::Id => format!(
                                                     "{} grup duplikat • Potensi hemat {}",
                                                     format_count(self.duplicate_groups),
                                                     format_bytes(self.reclaimable_bytes)
-                                                ))
-                                                .size(11.0)
-                                                .strong()
-                                                .color(Palette::AMBER_TEXT),
+                                                ),
+                                                Language::En => format!(
+                                                    "{} duplicate groups • Potential savings {}",
+                                                    format_count(self.duplicate_groups),
+                                                    format_bytes(self.reclaimable_bytes)
+                                                ),
+                                            };
+                                            ui.label(
+                                                RichText::new(dup_txt)
+                                                    .size(11.0)
+                                                    .strong()
+                                                    .color(Palette::AMBER_TEXT),
                                             );
                                         });
                                 }
-                                ViewMode::Search if self.selected_subfilter.is_some() => {
-                                    if let Some((sub_name, _)) = self.selected_subfilter {
+                                ViewMode::Search if active_sub_label.is_some() => {
+                                    if let Some(sub_name) = active_sub_label {
                                         Frame::none()
                                             .fill(Palette::PILL_BG)
                                             .rounding(Rounding::same(6.0))
@@ -1398,7 +1530,7 @@ impl FastSearchApp {
                                                 ui.label(
                                                     RichText::new(format!(
                                                         "{} • {}",
-                                                        self.chip_category.label(),
+                                                        self.chip_category.label_in(lang),
                                                         sub_name
                                                     ))
                                                     .size(11.0)
@@ -1415,10 +1547,13 @@ impl FastSearchApp {
                                         .inner_margin(Margin::symmetric(6.0, 2.0))
                                         .show(ui, |ui| {
                                             ui.label(
-                                                RichText::new("Pencarian Isi File")
-                                                    .size(11.0)
-                                                    .strong()
-                                                    .color(Palette::AMBER_TEXT),
+                                                RichText::new(lang.t(
+                                                    "Pencarian Isi File",
+                                                    "File Content Search",
+                                                ))
+                                                .size(11.0)
+                                                .strong()
+                                                .color(Palette::AMBER_TEXT),
                                             );
                                         });
                                 }
@@ -1426,17 +1561,30 @@ impl FastSearchApp {
                             }
                         });
 
-                        let subtitle = match self.view_mode {
-                            ViewMode::LargestFiles => format!(
+                        let subtitle = match (self.view_mode, lang) {
+                            (ViewMode::LargestFiles, Language::Id) => format!(
                                 "Diurutkan dari file terbesar • total {} file di {} drive",
                                 format_count(total_files),
                                 drives.len()
                             ),
-                            ViewMode::Duplicates => {
+                            (ViewMode::LargestFiles, Language::En) => format!(
+                                "Sorted by largest files • {} total files across {} drives",
+                                format_count(total_files),
+                                drives.len()
+                            ),
+                            (ViewMode::Duplicates, Language::Id) => {
                                 "File dengan nama & ukuran sama persis (klik kanan -> Hapus ke Recycle Bin untuk bersih-bersih)".to_string()
                             }
-                            ViewMode::Search => format!(
+                            (ViewMode::Duplicates, Language::En) => {
+                                "Files with identical name & size (right-click -> Move to Recycle Bin to clean up)".to_string()
+                            }
+                            (ViewMode::Search, Language::Id) => format!(
                                 "Ditemukan dari {} file di {} drive",
+                                format_count(total_files),
+                                drives.len()
+                            ),
+                            (ViewMode::Search, Language::En) => format!(
+                                "Matched across {} files on {} drives",
                                 format_count(total_files),
                                 drives.len()
                             ),
@@ -1453,10 +1601,13 @@ impl FastSearchApp {
                                 .inner_margin(Margin::symmetric(10.0, 5.0))
                                 .show(ui, |ui| {
                                     ui.label(
-                                        RichText::new("Sedang memindai drive...")
-                                            .size(11.5)
-                                            .strong()
-                                            .color(Palette::AMBER_TEXT),
+                                        RichText::new(lang.t(
+                                            "Sedang memindai drive...",
+                                            "Scanning drives...",
+                                        ))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(Palette::AMBER_TEXT),
                                     );
                                 });
                         } else if let Some((ref msg, _)) = self.toast_msg {
@@ -1474,7 +1625,7 @@ impl FastSearchApp {
                                 });
                         } else if self.view_mode != ViewMode::Search {
                             if ui
-                                .button("Kembali ke Pencarian")
+                                .button(lang.t("Kembali ke Pencarian", "Back to Search"))
                                 .on_hover_cursor(CursorIcon::PointingHand)
                                 .clicked()
                             {
@@ -1501,7 +1652,7 @@ impl FastSearchApp {
                                 }
                             }
                             ui.label(
-                                RichText::new("Terakhir:")
+                                RichText::new(lang.t("Terakhir:", "Recent:"))
                                     .size(11.0)
                                     .color(Palette::INK_MUTED),
                             );
@@ -1516,6 +1667,7 @@ impl FastSearchApp {
     }
 
     fn render_results_card(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
         let total_w = ui.available_width();
         let col_type_w = 108.0;
         let col_size_w = 84.0;
@@ -1537,11 +1689,11 @@ impl FastSearchApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    self.sort_header(ui, "Nama", SortField::Name, col_name_w, Align::LEFT);
-                    self.sort_header(ui, "Jenis", SortField::FileType, col_type_w, Align::LEFT);
-                    self.sort_header(ui, "Lokasi", SortField::Path, col_path_w, Align::LEFT);
-                    self.sort_header(ui, "Ukuran", SortField::Size, col_size_w, Align::RIGHT);
-                    self.sort_header(ui, "Diubah", SortField::Modified, col_mod_w, Align::RIGHT);
+                    self.sort_header(ui, lang.t("Nama", "Name"), SortField::Name, col_name_w, Align::LEFT);
+                    self.sort_header(ui, lang.t("Jenis", "Type"), SortField::FileType, col_type_w, Align::LEFT);
+                    self.sort_header(ui, lang.t("Lokasi", "Location"), SortField::Path, col_path_w, Align::LEFT);
+                    self.sort_header(ui, lang.t("Ukuran", "Size"), SortField::Size, col_size_w, Align::RIGHT);
+                    self.sort_header(ui, lang.t("Diubah", "Modified"), SortField::Modified, col_mod_w, Align::RIGHT);
                 });
             });
 
@@ -1553,13 +1705,25 @@ impl FastSearchApp {
             ui.centered_and_justified(|ui| {
                 ui.label(
                     RichText::new(if self.view_mode == ViewMode::Duplicates {
-                        "Mantap! Tidak ditemukan file duplikat yang cocok dengan filter ini."
+                        lang.t(
+                            "Mantap! Tidak ditemukan file duplikat yang cocok dengan filter ini.",
+                            "Great! No duplicate files match this filter.",
+                        )
                     } else if self.pinned_only {
-                        "Belum ada file yang di-Pin. Klik kanan hasil lalu pilih 'Pin / Favorit'."
+                        lang.t(
+                            "Belum ada file yang di-Pin. Klik kanan hasil lalu pilih 'Pin / Favorit'.",
+                            "No pinned files yet. Right-click any result and select 'Pin / Favorite'.",
+                        )
                     } else if self.query.is_empty() {
-                        "Memindai drive... hasil akan muncul otomatis."
+                        lang.t(
+                            "Memindai drive... hasil akan muncul otomatis.",
+                            "Scanning drives... results will appear automatically.",
+                        )
                     } else {
-                        "Tidak ada file yang cocok dengan kata kunci atau filter ini."
+                        lang.t(
+                            "Tidak ada file yang cocok dengan kata kunci atau filter ini.",
+                            "No files match your search query or filters.",
+                        )
                     })
                     .color(Palette::INK_SECONDARY)
                     .size(13.0),
@@ -1803,11 +1967,20 @@ impl FastSearchApp {
                         double_clicked_row = Some(idx);
                     }
                     resp.context_menu(|ui| {
-                        if ui.button("Buka File  (Enter)").clicked() {
+                        if ui
+                            .button(lang.t("Buka File  (Enter)", "Open File  (Enter)"))
+                            .clicked()
+                        {
                             ctx_open = Some((item.path.clone(), item.is_online));
                             ui.close_menu();
                         }
-                        if ui.button("Buka Folder di Explorer  (Ctrl+Enter)").clicked() {
+                        if ui
+                            .button(lang.t(
+                                "Buka Folder di Explorer  (Ctrl+Enter)",
+                                "Reveal in Explorer  (Ctrl+Enter)",
+                            ))
+                            .clicked()
+                        {
                             ctx_reveal = Some((item.path.clone(), item.is_online));
                             ui.close_menu();
                         }
@@ -1817,15 +1990,18 @@ impl FastSearchApp {
                         }
                         ui.separator();
                         let pin_txt = if is_pinned {
-                            "Lepas Pin"
+                            lang.t("Lepas Pin", "Unpin")
                         } else {
-                            "Pin / Favorit"
+                            lang.t("Pin / Favorit", "Pin / Favorite")
                         };
                         if ui.button(pin_txt).clicked() {
                             ctx_pin = Some(item.path.clone());
                             ui.close_menu();
                         }
-                        if ui.button("Ubah Nama  (F2)").clicked() {
+                        if ui
+                            .button(lang.t("Ubah Nama  (F2)", "Rename  (F2)"))
+                            .clicked()
+                        {
                             ctx_rename =
                                 Some((item.path.clone(), item.name.clone(), item.is_online));
                             ui.close_menu();
@@ -1833,7 +2009,11 @@ impl FastSearchApp {
                         ui.separator();
                         if ui
                             .button(
-                                RichText::new("Hapus ke Recycle Bin").color(Palette::DESTRUCTIVE),
+                                RichText::new(lang.t(
+                                    "Hapus ke Recycle Bin",
+                                    "Move to Recycle Bin",
+                                ))
+                                .color(Palette::DESTRUCTIVE),
                             )
                             .clicked()
                         {
@@ -1871,7 +2051,8 @@ impl FastSearchApp {
             self.reveal_in_explorer(&p, online);
         }
         if let Some(p) = ctx_copy {
-            self.copy_text(&p, "Path disalin ke clipboard");
+            let toast = lang.t("Path disalin ke clipboard", "Path copied to clipboard");
+            self.copy_text(&p, toast);
         }
         if let Some(p) = ctx_pin {
             self.toggle_pin(&p);
@@ -1932,11 +2113,15 @@ impl FastSearchApp {
     }
 
     fn render_preview_pane(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang();
         let Some(selected) = self.selected_idx.and_then(|i| self.results.get(i)).cloned() else {
             ui.centered_and_justified(|ui| {
                 ui.label(
-                    RichText::new("Pilih file atau folder untuk melihat pratinjau cepat.")
-                        .color(Palette::INK_SECONDARY),
+                    RichText::new(lang.t(
+                        "Pilih file atau folder untuk melihat pratinjau cepat.",
+                        "Select a file or folder for instant preview.",
+                    ))
+                    .color(Palette::INK_SECONDARY),
                 );
             });
             return;
@@ -1945,7 +2130,7 @@ impl FastSearchApp {
         let is_pinned = self.pinned_set.contains(&selected.path);
 
         ui.label(
-            RichText::new("Pratinjau")
+            RichText::new(lang.t("Pratinjau", "Preview"))
                 .size(11.0)
                 .strong()
                 .color(Palette::INK_MUTED),
@@ -1967,14 +2152,18 @@ impl FastSearchApp {
 
         // Quick Actions Row
         ui.horizontal_wrapped(|ui| {
-            let open_btn = Button::new(RichText::new("Buka").color(Palette::SURFACE).strong())
-                .fill(if selected.is_online {
-                    Palette::INK
-                } else {
-                    Palette::INK_MUTED
-                })
-                .stroke(Stroke::NONE)
-                .rounding(Rounding::same(8.0));
+            let open_btn = Button::new(
+                RichText::new(lang.t("Buka", "Open"))
+                    .color(Palette::SURFACE)
+                    .strong(),
+            )
+            .fill(if selected.is_online {
+                Palette::INK
+            } else {
+                Palette::INK_MUTED
+            })
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(8.0));
             if ui
                 .add_enabled(selected.is_online, open_btn)
                 .on_hover_cursor(CursorIcon::PointingHand)
@@ -1994,7 +2183,10 @@ impl FastSearchApp {
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
             {
-                self.copy_text(&selected.path, "Path disalin ke clipboard");
+                self.copy_text(
+                    &selected.path,
+                    lang.t("Path disalin ke clipboard", "Path copied to clipboard"),
+                );
             }
             let pin_btn = if is_pinned {
                 Button::new(RichText::new("Pinned").color(Palette::AMBER_TEXT).strong())
@@ -2020,7 +2212,9 @@ impl FastSearchApp {
             if ui
                 .add_enabled(
                     selected.is_online,
-                    Button::new(RichText::new("Hapus").color(Palette::DESTRUCTIVE)),
+                    Button::new(
+                        RichText::new(lang.t("Hapus", "Delete")).color(Palette::DESTRUCTIVE),
+                    ),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand)
                 .clicked()
@@ -2050,7 +2244,7 @@ impl FastSearchApp {
                     Some(PreviewContent::Loading) | None => {
                         ui.centered_and_justified(|ui| {
                             ui.label(
-                                RichText::new("Memuat pratinjau...")
+                                RichText::new(lang.t("Memuat pratinjau...", "Loading preview..."))
                                     .size(12.0)
                                     .color(Palette::INK_SECONDARY),
                             );
@@ -2066,13 +2260,20 @@ impl FastSearchApp {
                                     .color(Palette::AMBER_TEXT),
                             );
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(format!(
+                            let offline_msg = match lang {
+                                Language::Id => format!(
                                     "File tersimpan di {}. Colokkan kembali drive eksternal untuk membuka atau melihat pratinjau.",
                                     drive_label
-                                ))
-                                .color(Palette::INK_SECONDARY)
-                                .size(12.0),
+                                ),
+                                Language::En => format!(
+                                    "File is stored on {}. Plug the external drive back in to open or preview it.",
+                                    drive_label
+                                ),
+                            };
+                            ui.label(
+                                RichText::new(offline_msg)
+                                    .color(Palette::INK_SECONDARY)
+                                    .size(12.0),
                             );
                         });
                     }
@@ -2097,16 +2298,22 @@ impl FastSearchApp {
                                             .sense(Sense::click()),
                                     )
                                     .on_hover_cursor(CursorIcon::PointingHand)
-                                    .on_hover_text("Klik video untuk Play / Pause");
+                                    .on_hover_text(lang.t(
+                                        "Klik video untuk Play / Pause",
+                                        "Click video to Play / Pause",
+                                    ));
                                 if img_resp.clicked() {
                                     self.preview.video.toggle_play();
                                 }
                             } else {
                                 ui.add_space(36.0);
                                 ui.label(
-                                    RichText::new("Memuat frame video...")
-                                        .size(12.0)
-                                        .color(Palette::INK_SECONDARY),
+                                    RichText::new(lang.t(
+                                        "Memuat frame video...",
+                                        "Loading video frame...",
+                                    ))
+                                    .size(12.0)
+                                    .color(Palette::INK_SECONDARY),
                                 );
                             }
 
@@ -2131,7 +2338,7 @@ impl FastSearchApp {
                                 let play_lbl = if self.preview.video.is_playing {
                                     "Pause"
                                 } else if self.preview.video.ended {
-                                    "Putar Ulang"
+                                    lang.t("Putar Ulang", "Replay")
                                 } else {
                                     "Play"
                                 };
@@ -2263,7 +2470,8 @@ impl FastSearchApp {
 
                             ui.label(
                                 RichText::new(format!(
-                                    "Halaman {} / {}",
+                                    "{} {} / {}",
+                                    lang.t("Halaman", "Page"),
                                     cur_page + 1,
                                     total_pages
                                 ))
@@ -2282,7 +2490,7 @@ impl FastSearchApp {
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
-                                    RichText::new("Scroll ganti hal.")
+                                    RichText::new(lang.t("Scroll ganti hal.", "Scroll to flip"))
                                         .size(10.0)
                                         .color(Palette::INK_MUTED),
                                 );
@@ -2318,7 +2526,32 @@ impl FastSearchApp {
                     }
                     // IMAGE PREVIEW
                     Some(PreviewContent::Image { caption, .. }) => {
-                        let cap = caption.clone();
+                        let cap = match (caption, lang) {
+                            (ImageCaption::OriginalResolution(w, h), Language::Id) => {
+                                format!("Resolusi asli: {} x {} px", w, h)
+                            }
+                            (ImageCaption::OriginalResolution(w, h), Language::En) => {
+                                format!("Original resolution: {} x {} px", w, h)
+                            }
+                            (ImageCaption::DocumentThumb(ext), Language::Id) => {
+                                format!("Pratinjau Dokumen .{}", ext)
+                            }
+                            (ImageCaption::DocumentThumb(ext), Language::En) => {
+                                format!("Document Preview .{}", ext)
+                            }
+                            (ImageCaption::VideoThumb, Language::Id) => {
+                                "Thumbnail Video".to_string()
+                            }
+                            (ImageCaption::VideoThumb, Language::En) => {
+                                "Video Thumbnail".to_string()
+                            }
+                            (ImageCaption::GenericThumb, Language::Id) => {
+                                "Thumbnail Pratinjau".to_string()
+                            }
+                            (ImageCaption::GenericThumb, Language::En) => {
+                                "Preview Thumbnail".to_string()
+                            }
+                        };
                         ui.vertical_centered(|ui| {
                             if let Some(ref tex) = self.preview.current_texture {
                                 let max_w = ui.available_width() - 4.0;
@@ -2336,15 +2569,23 @@ impl FastSearchApp {
                     // ZIP ARCHIVE INSPECTOR
                     Some(PreviewContent::Archive(listing)) => {
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!(
+                            let zip_title = match lang {
+                                Language::Id => format!(
                                     "Isi Arsip ZIP ({} item • {})",
                                     format_count(listing.total_entries),
                                     format_bytes(listing.total_uncompressed)
-                                ))
-                                .strong()
-                                .size(12.0)
-                                .color(Palette::INK),
+                                ),
+                                Language::En => format!(
+                                    "ZIP Archive Contents ({} items • {})",
+                                    format_count(listing.total_entries),
+                                    format_bytes(listing.total_uncompressed)
+                                ),
+                            };
+                            ui.label(
+                                RichText::new(zip_title)
+                                    .strong()
+                                    .size(12.0)
+                                    .color(Palette::INK),
                             );
                         });
                         ui.add_space(4.0);
@@ -2389,9 +2630,12 @@ impl FastSearchApp {
                                 if listing.truncated {
                                     ui.add_space(4.0);
                                     ui.label(
-                                        RichText::new("... menampilkan 100 item pertama")
-                                            .size(10.5)
-                                            .color(Palette::INK_MUTED),
+                                        RichText::new(lang.t(
+                                            "... menampilkan 100 item pertama",
+                                            "... showing first 100 items",
+                                        ))
+                                        .size(10.5)
+                                        .color(Palette::INK_MUTED),
                                     );
                                 }
                             });
@@ -2401,10 +2645,14 @@ impl FastSearchApp {
                         snippet,
                         truncated,
                         show_line_numbers,
-                        header_note,
+                        office_ext,
                     }) => {
                         ui.horizontal(|ui| {
-                            if let Some(note) = header_note {
+                            if let Some(ext) = office_ext {
+                                let note = match lang {
+                                    Language::Id => format!("Pratinjau Dokumen .{}", ext),
+                                    Language::En => format!("Document Preview .{}", ext),
+                                };
                                 ui.label(
                                     RichText::new(note)
                                         .strong()
@@ -2416,7 +2664,7 @@ impl FastSearchApp {
                                 if ui
                                     .add(
                                         Button::new(
-                                            RichText::new("Copy Teks")
+                                            RichText::new(lang.t("Copy Teks", "Copy Text"))
                                                 .size(10.5)
                                                 .color(Palette::INK_SECONDARY),
                                         )
@@ -2464,9 +2712,10 @@ impl FastSearchApp {
                                 if *truncated {
                                     ui.add_space(6.0);
                                     ui.label(
-                                        RichText::new(
+                                        RichText::new(lang.t(
                                             "... (ditampilkan 64 KB pertama agar tetap instan)",
-                                        )
+                                            "... (showing first 64 KB for instant speed)",
+                                        ))
                                         .size(11.0)
                                         .color(Palette::AMBER_TEXT),
                                     );
@@ -2479,15 +2728,23 @@ impl FastSearchApp {
                         children,
                         truncated,
                     }) => {
-                        ui.label(
-                            RichText::new(format!(
+                        let folder_title = match lang {
+                            Language::Id => format!(
                                 "Isi folder ({}{} item)",
                                 item_count,
                                 if *truncated { "+" } else { "" }
-                            ))
-                            .strong()
-                            .size(12.0)
-                            .color(Palette::INK),
+                            ),
+                            Language::En => format!(
+                                "Folder contents ({}{} items)",
+                                item_count,
+                                if *truncated { "+" } else { "" }
+                            ),
+                        };
+                        ui.label(
+                            RichText::new(folder_title)
+                                .strong()
+                                .size(12.0)
+                                .color(Palette::INK),
                         );
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical()
@@ -2526,14 +2783,38 @@ impl FastSearchApp {
                                 }
                             });
                     }
-                    Some(PreviewContent::BinaryInfo { note }) => {
+                    Some(PreviewContent::BinaryInfo { category }) => {
+                        let note = match (category, lang) {
+                            (FileCategory::Audio, Language::Id) => {
+                                "File Audio — Klik 'Buka' untuk memutar."
+                            }
+                            (FileCategory::Audio, Language::En) => {
+                                "Audio file — Click 'Open' to play."
+                            }
+                            (FileCategory::Archive, Language::Id) => {
+                                "File Arsip terkompresi — Klik 'Buka' untuk melihat isi."
+                            }
+                            (FileCategory::Archive, Language::En) => {
+                                "Compressed archive — Click 'Open' to view contents."
+                            }
+                            (_, Language::Id) => {
+                                "Pratinjau langsung tidak tersedia untuk format ini. Klik 'Buka' untuk membuka."
+                            }
+                            (_, Language::En) => {
+                                "Live preview is not available for this format. Click 'Open' to launch."
+                            }
+                        };
                         ui.vertical_centered(|ui| {
                             ui.add_space(36.0);
                             ui.label(RichText::new(note).size(12.2).color(Palette::INK_SECONDARY));
                         });
                     }
                     Some(PreviewContent::Error(err)) => {
-                        ui.label(RichText::new(err).size(12.0).color(Palette::DESTRUCTIVE));
+                        let msg = match lang {
+                            Language::Id => format!("Tidak dapat mengakses file: {}", err),
+                            Language::En => format!("Cannot access file: {}", err),
+                        };
+                        ui.label(RichText::new(msg).size(12.0).color(Palette::DESTRUCTIVE));
                     }
                 }
             });
@@ -2542,7 +2823,10 @@ impl FastSearchApp {
             self.preview.request_pdf_page(p);
         }
         if let Some(txt) = copy_snippet_text {
-            self.copy_text(&txt, "Isi teks disalin ke clipboard");
+            self.copy_text(
+                &txt,
+                lang.t("Isi teks disalin ke clipboard", "Text copied to clipboard"),
+            );
         }
         if let Some(cp) = open_child_path {
             self.open_file(&cp, true);
@@ -2563,13 +2847,17 @@ impl FastSearchApp {
             .num_columns(2)
             .spacing([12.0, 5.0])
             .show(ui, |ui| {
-                ui.label(RichText::new("Jenis").size(11.5).color(Palette::INK_MUTED));
+                ui.label(
+                    RichText::new(lang.t("Jenis", "Type"))
+                        .size(11.5)
+                        .color(Palette::INK_MUTED),
+                );
                 let detail_type = {
                     let lbl = selected.type_label();
                     if selected.is_dir || ext.is_empty() || lbl.contains('·') {
                         lbl.into_owned()
                     } else {
-                        format!("{} ({})", selected.category.label(), lbl)
+                        format!("{} ({})", selected.category.label_in(lang), lbl)
                     }
                 };
                 ui.label(
@@ -2580,7 +2868,11 @@ impl FastSearchApp {
                 );
                 ui.end_row();
 
-                ui.label(RichText::new("Ukuran").size(11.5).color(Palette::INK_MUTED));
+                ui.label(
+                    RichText::new(lang.t("Ukuran", "Size"))
+                        .size(11.5)
+                        .color(Palette::INK_MUTED),
+                );
                 ui.label(
                     RichText::new(if selected.is_dir {
                         "-".to_string()
@@ -2592,7 +2884,11 @@ impl FastSearchApp {
                 );
                 ui.end_row();
 
-                ui.label(RichText::new("Diubah").size(11.5).color(Palette::INK_MUTED));
+                ui.label(
+                    RichText::new(lang.t("Diubah", "Modified"))
+                        .size(11.5)
+                        .color(Palette::INK_MUTED),
+                );
                 ui.label(
                     RichText::new(format_timestamp(eff_mod))
                         .size(11.5)
@@ -2635,17 +2931,23 @@ impl FastSearchApp {
         let Some((path, name)) = self.confirm_delete_path.clone() else {
             return;
         };
+        let lang = self.lang();
         let mut close_modal = false;
         let mut confirmed = false;
 
-        egui::Window::new("Pindah ke Recycle Bin?")
+        egui::Window::new(lang.t("Pindah ke Recycle Bin?", "Move to Recycle Bin?"))
+            .id(egui::Id::new("delete_confirm_modal"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .default_width(420.0)
             .show(ctx, |ui| {
+                let prompt = match lang {
+                    Language::Id => format!("Pindahkan \"{}\" ke Windows Recycle Bin?", name),
+                    Language::En => format!("Move \"{}\" to Windows Recycle Bin?", name),
+                };
                 ui.label(
-                    RichText::new(format!("Pindahkan \"{}\" ke Windows Recycle Bin?", name))
+                    RichText::new(prompt)
                         .strong()
                         .size(13.5)
                         .color(Palette::INK),
@@ -2659,14 +2961,17 @@ impl FastSearchApp {
                 );
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("Aman — file tidak dihapus permanen dan masih bisa dikembalikan dari Recycle Bin.")
-                        .size(11.5)
-                        .color(Palette::LIME_DARK),
+                    RichText::new(lang.t(
+                        "Aman — file tidak dihapus permanen dan masih bisa dikembalikan dari Recycle Bin.",
+                        "Safe — files are not permanently deleted and can be restored from the Recycle Bin.",
+                    ))
+                    .size(11.5)
+                    .color(Palette::LIME_DARK),
                 );
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     let del_btn = Button::new(
-                        RichText::new("Pindahkan ke Recycle Bin")
+                        RichText::new(lang.t("Pindahkan ke Recycle Bin", "Move to Recycle Bin"))
                             .color(Palette::SURFACE)
                             .strong(),
                     )
@@ -2676,7 +2981,7 @@ impl FastSearchApp {
                         confirmed = true;
                         close_modal = true;
                     }
-                    if ui.button("Batal").clicked() {
+                    if ui.button(lang.t("Batal", "Cancel")).clicked() {
                         close_modal = true;
                     }
                 });
@@ -2684,13 +2989,16 @@ impl FastSearchApp {
 
         if confirmed {
             self.preview.invalidate_path(&path);
-            match move_to_recycle_bin(&path) {
+            match move_to_recycle_bin(&path, lang) {
                 Ok(()) => {
                     if let Ok(mut s) = self.store.write() {
                         s.remove_path(&path);
                     }
                     self.search_dirty = true;
-                    self.set_toast(format!("\"{}\" dipindahkan ke Recycle Bin", name));
+                    self.set_toast(match lang {
+                        Language::Id => format!("\"{}\" dipindahkan ke Recycle Bin", name),
+                        Language::En => format!("\"{}\" moved to Recycle Bin", name),
+                    });
                 }
                 Err(e) => self.set_toast(e),
             }
@@ -2704,17 +3012,19 @@ impl FastSearchApp {
         let Some((old_path, mut edit_name, mut err_msg)) = self.rename_dialog.take() else {
             return;
         };
+        let lang = self.lang();
         let mut close_modal = false;
         let mut do_rename = false;
 
-        egui::Window::new("Ubah Nama")
+        egui::Window::new(lang.t("Ubah Nama", "Rename"))
+            .id(egui::Id::new("rename_entry_modal"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .default_width(420.0)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("Masukkan nama baru:")
+                    RichText::new(lang.t("Masukkan nama baru:", "Enter new name:"))
                         .size(12.5)
                         .color(Palette::INK),
                 );
@@ -2732,7 +3042,7 @@ impl FastSearchApp {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let save_btn = Button::new(
-                        RichText::new("Simpan")
+                        RichText::new(lang.t("Simpan", "Save"))
                             .color(Palette::SURFACE)
                             .strong(),
                     )
@@ -2741,7 +3051,7 @@ impl FastSearchApp {
                     if ui.add(save_btn).clicked() {
                         do_rename = true;
                     }
-                    if ui.button("Batal").clicked() {
+                    if ui.button(lang.t("Batal", "Cancel")).clicked() {
                         close_modal = true;
                     }
                 });
@@ -2749,13 +3059,16 @@ impl FastSearchApp {
 
         if do_rename {
             self.preview.invalidate_path(&old_path);
-            match rename_entry(&old_path, &edit_name) {
+            match rename_entry(&old_path, &edit_name, lang) {
                 Ok(_new_path) => {
                     if let Ok(mut s) = self.store.write() {
                         s.rename_path(&old_path, edit_name.trim());
                     }
                     self.search_dirty = true;
-                    self.set_toast(format!("Nama diubah menjadi \"{}\"", edit_name.trim()));
+                    self.set_toast(match lang {
+                        Language::Id => format!("Nama diubah menjadi \"{}\"", edit_name.trim()),
+                        Language::En => format!("Renamed to \"{}\"", edit_name.trim()),
+                    });
                     close_modal = true;
                 }
                 Err(e) => {
@@ -2770,24 +3083,60 @@ impl FastSearchApp {
     }
 
     fn render_help_window(&mut self, ctx: &egui::Context) {
+        let lang = self.lang();
         let mut open = self.help_open;
-        egui::Window::new("Panduan Cepat Fast Search")
+        egui::Window::new(lang.t("Panduan Cepat Fast Search", "Fast Search Quick Guide"))
+            .id(egui::Id::new("help_guide_modal"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(480.0)
             .show(ctx, |ui| {
-                ui.heading(RichText::new("Shortcut Keyboard").size(14.0).color(Palette::INK));
+                ui.heading(
+                    RichText::new(lang.t("Shortcut Keyboard", "Keyboard Shortcuts"))
+                        .size(14.0)
+                        .color(Palette::INK),
+                );
                 ui.add_space(4.0);
                 egui::Grid::new("help_keys").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
                     for (k, desc) in [
-                        ("Alt + Space", "Buka / sembunyikan Fast Search dari mana saja"),
-                        ("Ctrl + F / Ctrl + L", "Fokus langsung ke kotak pencarian"),
-                        ("Panah Atas / Bawah", "Pindah hasil & tampilkan pratinjau instan"),
-                        ("Enter", "Buka file yang dipilih"),
-                        ("Ctrl + Enter", "Buka folder lokasi file di Windows Explorer"),
-                        ("F2", "Ubah nama file / folder"),
-                        ("Ctrl + Shift + C", "Salin lokasi lengkap file (Path)"),
+                        (
+                            "Alt + Space",
+                            lang.t(
+                                "Buka / sembunyikan Fast Search dari mana saja",
+                                "Show / hide Fast Search from anywhere",
+                            ),
+                        ),
+                        (
+                            "Ctrl + F / Ctrl + L",
+                            lang.t(
+                                "Fokus langsung ke kotak pencarian",
+                                "Focus the search bar immediately",
+                            ),
+                        ),
+                        (
+                            lang.t("Panah Atas / Bawah", "Up / Down Arrows"),
+                            lang.t(
+                                "Pindah hasil & tampilkan pratinjau instan",
+                                "Navigate results & update instant preview",
+                            ),
+                        ),
+                        ("Enter", lang.t("Buka file yang dipilih", "Open selected file")),
+                        (
+                            "Ctrl + Enter",
+                            lang.t(
+                                "Buka folder lokasi file di Windows Explorer",
+                                "Reveal file location in Windows Explorer",
+                            ),
+                        ),
+                        ("F2", lang.t("Ubah nama file / folder", "Rename file or folder")),
+                        (
+                            "Ctrl + Shift + C",
+                            lang.t(
+                                "Salin lokasi lengkap file (Path)",
+                                "Copy full file path to clipboard",
+                            ),
+                        ),
                     ] {
                         ui.label(RichText::new(k).monospace().strong().size(11.5).color(Palette::INK));
                         ui.label(RichText::new(desc).size(11.5).color(Palette::INK_SECONDARY));
@@ -2798,15 +3147,43 @@ impl FastSearchApp {
                 ui.add_space(10.0);
                 ui.separator();
                 ui.add_space(8.0);
-                ui.heading(RichText::new("Filter Pintar (Opsional)").size(14.0).color(Palette::INK));
+                ui.heading(
+                    RichText::new(lang.t("Filter Pintar (Opsional)", "Smart Filters (Optional)"))
+                        .size(14.0)
+                        .color(Palette::INK),
+                );
                 ui.add_space(4.0);
                 egui::Grid::new("help_filters").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
                     for (ex, desc) in [
-                        ("ext:pdf atau *.mp4", "Cari berdasarkan ekstensi file"),
-                        ("size:>100mb", "Cari file yang lebih besar dari 100 MB"),
-                        ("dm:today / dm:7d", "File yang diubah hari ini / 7 hari terakhir"),
-                        ("drive:D:", "Cari khusus di drive tertentu"),
-                        ("content:\"kata\"", "Cari isi teks di dalam dokumen kode/txt/log"),
+                        (
+                            lang.t("ext:pdf atau *.mp4", "ext:pdf or *.mp4"),
+                            lang.t("Cari berdasarkan ekstensi file", "Filter by file extension"),
+                        ),
+                        (
+                            "size:>100mb",
+                            lang.t(
+                                "Cari file yang lebih besar dari 100 MB",
+                                "Find files larger than 100 MB",
+                            ),
+                        ),
+                        (
+                            "dm:today / dm:7d",
+                            lang.t(
+                                "File yang diubah hari ini / 7 hari terakhir",
+                                "Files modified today / in the last 7 days",
+                            ),
+                        ),
+                        (
+                            "drive:D:",
+                            lang.t("Cari khusus di drive tertentu", "Search on a specific drive"),
+                        ),
+                        (
+                            lang.t("content:\"kata\"", "content:\"word\""),
+                            lang.t(
+                                "Cari isi teks di dalam dokumen kode/txt/log",
+                                "Search text content inside code/txt/log files",
+                            ),
+                        ),
                     ] {
                         ui.label(RichText::new(ex).monospace().strong().size(11.5).color(Palette::LIME_DARK));
                         ui.label(RichText::new(desc).size(11.5).color(Palette::INK_SECONDARY));
@@ -2818,18 +3195,72 @@ impl FastSearchApp {
     }
 
     fn render_settings_window(&mut self, ctx: &egui::Context) {
+        let lang = self.lang();
         let mut open = self.settings_open;
-        egui::Window::new("Pengaturan Fast Search")
+        let mut picked_lang: Option<Language> = None;
+
+        egui::Window::new(lang.t("Pengaturan Fast Search", "Fast Search Settings"))
+            .id(egui::Id::new("settings_window_modal"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(470.0)
             .show(ctx, |ui| {
-                ui.heading(RichText::new("Pencarian & Sistem").size(14.5).color(Palette::INK));
+                ui.heading(
+                    RichText::new(lang.t("Bahasa / Language", "Language / Bahasa"))
+                        .size(14.5)
+                        .color(Palette::INK),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    for candidate in [Language::Id, Language::En] {
+                        let active = self.config.language == candidate;
+                        let btn = if active {
+                            Button::new(
+                                RichText::new(candidate.display_name())
+                                    .size(12.0)
+                                    .strong()
+                                    .color(Palette::SURFACE),
+                            )
+                            .fill(Palette::INK)
+                            .stroke(Stroke::NONE)
+                            .rounding(Rounding::same(8.0))
+                        } else {
+                            Button::new(
+                                RichText::new(candidate.display_name())
+                                    .size(12.0)
+                                    .color(Palette::INK),
+                            )
+                            .fill(Palette::SURFACE)
+                            .stroke(Stroke::new(1.0_f32, Palette::BORDER))
+                            .rounding(Rounding::same(8.0))
+                        };
+                        if ui
+                            .add(btn)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            picked_lang = Some(candidate);
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                ui.heading(
+                    RichText::new(lang.t("Pencarian & Sistem", "Search & System"))
+                        .size(14.5)
+                        .color(Palette::INK),
+                );
                 if ui
                     .checkbox(
                         &mut self.config.fuzzy_search,
-                        "Aktifkan Fuzzy Search (toleran salah ketik & singkatan)",
+                        lang.t(
+                            "Aktifkan Fuzzy Search (toleran salah ketik & singkatan)",
+                            "Enable Fuzzy Search (typo & abbreviation tolerant)",
+                        ),
                     )
                     .changed()
                 {
@@ -2839,7 +3270,10 @@ impl FastSearchApp {
                 if ui
                     .checkbox(
                         &mut self.config.show_offline_drives,
-                        "Tampilkan file dari HDD/SSD eksternal yang sedang dicabut (Offline Index)",
+                        lang.t(
+                            "Tampilkan file dari HDD/SSD eksternal yang sedang dicabut (Offline Index)",
+                            "Show files from unplugged external HDD/SSD drives (Offline Index)",
+                        ),
                     )
                     .changed()
                 {
@@ -2849,7 +3283,10 @@ impl FastSearchApp {
                 if ui
                     .checkbox(
                         &mut self.config.minimize_to_tray,
-                        "Minimize ke System Tray saat klik X (buka lagi via Alt+Space)",
+                        lang.t(
+                            "Minimize ke System Tray saat klik X (buka lagi via Alt+Space)",
+                            "Minimize to System Tray when clicking X (reopen via Alt+Space)",
+                        ),
                     )
                     .changed()
                 {
@@ -2861,14 +3298,18 @@ impl FastSearchApp {
                 ui.add_space(8.0);
 
                 ui.heading(
-                    RichText::new("Folder yang Dikecualikan (Exclude)")
-                        .size(14.5)
-                        .color(Palette::INK),
+                    RichText::new(lang.t(
+                        "Folder yang Dikecualikan (Exclude)",
+                        "Excluded Folders",
+                    ))
+                    .size(14.5)
+                    .color(Palette::INK),
                 );
                 ui.label(
-                    RichText::new(
+                    RichText::new(lang.t(
                         "Folder di daftar ini dilewati saat memindai agar hasil bersih & RAM hemat.",
-                    )
+                        "Folders listed here are skipped during scans for clean results & low RAM.",
+                    ))
                     .size(11.5)
                     .color(Palette::INK_SECONDARY),
                 );
@@ -2878,9 +3319,12 @@ impl FastSearchApp {
                     ui.add(
                         TextEdit::singleline(&mut self.new_exclude_input)
                             .desired_width(330.0)
-                            .hint_text("Contoh: target, dist, AppData\\Local\\Temp"),
+                            .hint_text(lang.t(
+                                "Contoh: target, dist, AppData\\Local\\Temp",
+                                "Example: target, dist, AppData\\Local\\Temp",
+                            )),
                     );
-                    if ui.button("Tambah").clicked() {
+                    if ui.button(lang.t("Tambah", "Add")).clicked() {
                         let val = self.new_exclude_input.trim().to_string();
                         if !val.is_empty() && !self.config.excluded_folders.contains(&val) {
                             self.config.excluded_folders.push(val);
@@ -2903,7 +3347,7 @@ impl FastSearchApp {
                                 if ui
                                     .add(
                                         Button::new(
-                                            RichText::new("Hapus")
+                                            RichText::new(lang.t("Hapus", "Remove"))
                                                 .color(Palette::DESTRUCTIVE)
                                                 .size(11.0),
                                         )
@@ -2931,9 +3375,12 @@ impl FastSearchApp {
                     if ui
                         .add(
                             Button::new(
-                                RichText::new("Simpan & Rescan Semua")
-                                    .color(Palette::SURFACE)
-                                    .strong(),
+                                RichText::new(lang.t(
+                                    "Simpan & Rescan Semua",
+                                    "Save & Rescan All",
+                                ))
+                                .color(Palette::SURFACE)
+                                .strong(),
                             )
                             .fill(Palette::INK)
                             .stroke(Stroke::NONE),
@@ -2944,18 +3391,30 @@ impl FastSearchApp {
                         let _ = self.cmd_tx.send(IndexCommand::RescanAll {
                             excluded: self.config.excluded_folders.clone(),
                         });
-                        self.set_toast("Pengaturan disimpan, memindai ulang...");
+                        self.set_toast(lang.t(
+                            "Pengaturan disimpan, memindai ulang...",
+                            "Settings saved, rescanning...",
+                        ));
                     }
 
                     if !self.config.recent_searches.is_empty()
-                        && ui.button("Hapus Riwayat Pencarian").clicked()
+                        && ui
+                            .button(lang.t("Hapus Riwayat Pencarian", "Clear Search History"))
+                            .clicked()
                     {
                         self.config.recent_searches.clear();
                         cache::save_config(&self.config);
-                        self.set_toast("Riwayat pencarian dibersihkan");
+                        self.set_toast(lang.t(
+                            "Riwayat pencarian dibersihkan",
+                            "Search history cleared",
+                        ));
                     }
                 });
             });
+
+        if let Some(new_lang) = picked_lang {
+            self.set_language(new_lang);
+        }
         self.settings_open = open;
     }
 }

@@ -24,7 +24,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><strong>⬇ Unduh v1.0.2 (.exe, ~7 MB)</strong></a>
+  <a href="https://github.com/titisfajar984/fast-search/releases/latest"><strong>⬇ Unduh v1.0.3 (.exe, ~7 MB)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-preview-pane-all-rounder">Preview Pane</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -51,7 +51,7 @@ Windows Explorer sering macet (*Not Responding*) saat mencari file di drive beru
 
 ## Perbandingan: Windows Explorer vs Fast Search
 
-| Fitur | Windows Explorer | Fast Search `v1.0.2` |
+| Fitur | Windows Explorer | Fast Search `v1.0.3` |
 |---|---|---|
 | **Kecepatan Pencarian** | Lambat, sering *Not Responding* | **< 1 ms** pencarian paralel di RAM |
 | **Preview Pane Samping** | Sering bikin macet saat klik file besar | **100% Asinkron All-Rounder** — putar Video/Audio langsung, PDF banyak halaman, dokumen Office, inspektor ZIP, gambar, kode &amp; folder |
@@ -82,6 +82,7 @@ Seluruh pratinjau berjalan asinkron di *worker thread* berprioritas rendah denga
 
 ## 🧹 Pembersih Penyimpanan & Utilitas
 
+- **Pilihan Bahasa di Aplikasi (`ID` / `EN`)** — Ganti seluruh tampilan aplikasi secara langsung antara **Bahasa Indonesia** dan **English** lewat tombol 1-klik di bar atas atau di menu Pengaturan.
 - **Dropdown Sub-Kategori & Kolom Jenis File Berwarna** — Buka dropdown di sidebar (*Dokumen → PDF, Word, Excel/CSV, PowerPoint, Visio*, serta Gambar, Video & Arsip) dan lihat atau urutkan hasil berdasarkan badge jenis file berwarna (`Excel · XLSX`, `Word · DOCX`, `PDF`, `PNG`, `JPG`, `Visio`, dll.).
 - **File Terbesar (1 Klik)** — Langsung mengurutkan file dari ukuran terbesar di seluruh laptop atau per drive untuk cepat mengosongkan SSD/HDD yang penuh.
 - **Cari Duplikat (2-Pass Hemat RAM)** — Mendeteksi file kembar (nama &amp; ukuran sama) dalam hitungan milidetik, lengkap dengan badge `2x` / `3x` dan estimasi total ruang yang bisa dihemat.

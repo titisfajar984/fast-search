@@ -17,6 +17,14 @@ const SHELL_THUMB_DIM: i32 = 384;
 const LRU_CAPACITY: usize = 8; // Strict 8-item cache keeps RAM firmly within 40-70 MB
 
 #[derive(Clone)]
+pub enum ImageCaption {
+    OriginalResolution(u32, u32),
+    DocumentThumb(String),
+    VideoThumb,
+    GenericThumb,
+}
+
+#[derive(Clone)]
 pub enum PreviewContent {
     Loading,
     Offline {
@@ -26,11 +34,11 @@ pub enum PreviewContent {
         snippet: String,
         truncated: bool,
         show_line_numbers: bool,
-        header_note: Option<String>,
+        office_ext: Option<String>,
     },
     Image {
         color_image: egui::ColorImage,
-        caption: String,
+        caption: ImageCaption,
     },
     PdfPage {
         color_image: egui::ColorImage,
@@ -46,7 +54,7 @@ pub enum PreviewContent {
         truncated: bool,
     },
     BinaryInfo {
-        note: String,
+        category: FileCategory,
     },
     Error(String),
 }
@@ -359,7 +367,7 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
                 path: path_str.clone(),
                 size: req.entry.size,
                 modified_secs: req.entry.modified_secs,
-                content: PreviewContent::Error(format!("Tidak dapat mengakses file: {}", e)),
+                content: PreviewContent::Error(e.to_string()),
             };
         }
     };
@@ -430,7 +438,7 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
                 modified_secs,
                 content: PreviewContent::Image {
                     color_image,
-                    caption: format!("Resolusi asli: {} x {} px", orig_width, orig_height),
+                    caption: ImageCaption::OriginalResolution(orig_width, orig_height),
                 },
             };
         }
@@ -465,7 +473,7 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
                     snippet,
                     truncated: false,
                     show_line_numbers: false,
-                    header_note: Some(format!("Pratinjau Dokumen .{}", ext_lower.to_uppercase())),
+                    office_ext: Some(ext_lower.to_uppercase()),
                 },
             };
         }
@@ -500,7 +508,7 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
                             snippet,
                             truncated,
                             show_line_numbers: true,
-                            header_note: None,
+                            office_ext: None,
                         },
                     };
                 }
@@ -511,11 +519,9 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
     // 6. Native Windows Shell Thumbnail fallback (other documents/media)
     if let Some(thumb) = load_windows_shell_thumbnail(path_str, SHELL_THUMB_DIM) {
         let caption = match req.entry.category {
-            FileCategory::Document => {
-                format!("Pratinjau Dokumen .{}", ext_lower.to_uppercase())
-            }
-            FileCategory::Video => "Thumbnail Video".to_string(),
-            _ => "Thumbnail Pratinjau".to_string(),
+            FileCategory::Document => ImageCaption::DocumentThumb(ext_lower.to_uppercase()),
+            FileCategory::Video => ImageCaption::VideoThumb,
+            _ => ImageCaption::GenericThumb,
         };
         return PreviewData {
             path: path_str.clone(),
@@ -528,18 +534,12 @@ fn build_preview(req: &PreviewRequest, active_gen: &AtomicU64) -> PreviewData {
         };
     }
 
-    let note = match req.entry.category {
-        FileCategory::Audio => "File Audio — Klik 'Buka' untuk memutar.",
-        FileCategory::Archive => "File Arsip terkompresi — Klik 'Buka' untuk melihat isi.",
-        _ => "Pratinjau langsung tidak tersedia untuk format ini. Klik 'Buka' untuk membuka.",
-    };
-
     PreviewData {
         path: path_str.clone(),
         size,
         modified_secs,
         content: PreviewContent::BinaryInfo {
-            note: note.to_string(),
+            category: req.entry.category,
         },
     }
 }

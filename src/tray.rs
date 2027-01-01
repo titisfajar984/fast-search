@@ -1,3 +1,4 @@
+use crate::model::Language;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use std::sync::mpsc::{self, Receiver};
@@ -22,9 +23,16 @@ pub struct SystemIntegration {
 }
 
 impl SystemIntegration {
-    pub fn init(ctx: egui::Context) -> Self {
-        let show_item = MenuItem::new("Tampilkan Fast Search  (Alt+Space)", true, None);
-        let exit_item = MenuItem::new("Keluar", true, None);
+    pub fn init(ctx: egui::Context, lang: Language) -> Self {
+        let show_item = MenuItem::new(
+            lang.t(
+                "Tampilkan Fast Search  (Alt+Space)",
+                "Show Fast Search  (Alt+Space)",
+            ),
+            true,
+            None,
+        );
+        let exit_item = MenuItem::new(lang.t("Keluar", "Exit"), true, None);
         let show_id: MenuId = show_item.id().clone();
         let exit_id: MenuId = exit_item.id().clone();
 
@@ -34,7 +42,10 @@ impl SystemIntegration {
 
         let tray = load_tray_icon().and_then(|icon| {
             TrayIconBuilder::new()
-                .with_tooltip("Fast Search — Tekan Alt+Space untuk mencari")
+                .with_tooltip(lang.t(
+                    "Fast Search — Tekan Alt+Space untuk mencari",
+                    "Fast Search — Press Alt+Space to search",
+                ))
                 .with_icon(icon)
                 .with_menu(Box::new(menu))
                 .build()
